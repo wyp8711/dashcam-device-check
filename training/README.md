@@ -141,7 +141,7 @@ python tools\train.py --init work\yolox_s_82init.pth --batch 16 --out work\run1
 - 預設 60 輪，每 5 輪用驗證集算一次各類別 AP，最好的存成 `work\run1\best_ckpt.pth`，紀錄在 `train_log.txt`。
 - 中斷了可接續：`python tools\train.py --resume work\run1\latest_ckpt.pth --batch 16 --out work\run1`
 - 顯示卡記憶體不足（CUDA out of memory）就把 `--batch` 改 8。
-- 時間（推論，未在 YP 筆電實測）：5,000 張、60 輪，RTX 50 筆電約 1–3 小時。雲端 CPU 跑 224 張 30 輪約 50 分鐘。
+- 時間（推論，未在 YP 筆電實測）：5,000 張、60 輪，RTX 50 筆電約 1–3 小時。雲端 4 核 CPU 跑 224 張 30 輪約 35 分鐘（實測）。
 - 筆電訓練時請接電源、放在通風處。
 
 ---
@@ -166,6 +166,8 @@ python tools\evaluate.py --onnx work\yolox_s_tw.onnx --drive data\app   # 行車
 | 單張誤報率 | 沒有測速點的畫面被誤判 | ≤ 0.5%（App 要連續 3 次命中才提醒，會再壓低） |
 
 注意：訓練用的老師模型標註（汽車、行人）本身有誤差，所以舊類別的 AP 只能相對比較。
+
+雲端 v0 的實測（224 張 Open Images 警車、只訓 30 輪、沒有 COCO 複習資料）：警車 AP50 0.94，但行人 AP50 從原模型的 0.90 掉到 0.80，表示**沒有複習資料會遺忘舊類別**。正式訓練請一定加入 `data\coco_driving`（第 2 步）。
 
 ---
 
