@@ -67,7 +67,9 @@ ul{margin:4px 0;padding-inline-start:20px}
  <h2>1. 選擇輸入畫面與測試項目</h2>
  <div class="row">
   <label for="src">輸入：</label>
-  <select id="src"><option value="camera">後鏡頭（1280×720）</option><option value="image">固定測試圖（三台結果可直接比較）</option></select>
+  <select id="src"><option value="image">固定測試圖（三台結果可直接比較）</option><option value="camera">後鏡頭（1280×720）</option></select>
+  <label for="thr">WASM 執行緒：</label>
+  <select id="thr"><option value="auto">自動</option><option value="1">1</option><option value="2">2</option><option value="4">4</option></select>
  </div>
  <div id="stage"><canvas id="view" width="640" height="360"></canvas></div>
  <p class="mut" id="stageNote">畫面上的框是最後一次辨識結果。</p>
@@ -82,7 +84,8 @@ ul{margin:4px 0;padding-inline-start:20px}
 <section>
  <h2>2. 速度實測</h2>
  <p class="mut">每個項目先暖機 2 張，再連續辨識最多 12 張或 10 秒，取平均。「總時間」含擷取畫面、縮放與後處理；「推論」只算模型本身。</p>
- <div class="row"><button class="pri" id="runBench">開始實測</button><button class="alt" id="stopBench" disabled>停止</button></div>
+ <label class="chk"><input type="checkbox" id="reloadEach" checked><span>每測完一項就重新載入頁面（釋放記憶體，iPhone 建議開啟）。若頁面中途自己重整，會把那一項標成「當機」並接著測下一項。</span></label>
+ <div class="row"><button class="pri" id="runBench">開始實測</button><button class="alt" id="stopBench" disabled>停止</button><button class="alt" id="clearRes">清除結果</button></div>
  <p class="sum" id="sumBench">尚未執行</p>
  <div class="scroll" id="outBench"></div>
 </section>
@@ -122,7 +125,7 @@ ul{margin:4px 0;padding-inline-start:20px}
 <div class="wrap" style="padding:0 16px 24px"><details><summary>手動複製（若複製按鈕無效）</summary><textarea id="rawOut" readonly></textarea></details></div>
 
 <script type="module">
-const VERSION = '2026-12-18.m1';
+const VERSION = '2026-12-18.m3';
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -146,7 +149,13 @@ if ('serviceWorker' in navigator && !window.crossOriginIsolated && !sessionStora
 const COCO = ['person','bicycle','car','motorcycle','airplane','bus','train','truck','boat','traffic light','fire hydrant','stop sign','parking meter','bench','bird','cat','dog','horse','sheep','cow','elephant','bear','zebra','giraffe','backpack','umbrella','handbag','tie','suitcase','frisbee','skis','snowboard','sports ball','kite','baseball bat','baseball glove','skateboard','surfboard','tennis racket','bottle','wine glass','cup','fork','knife','spoon','bowl','banana','apple','sandwich','orange','broccoli','carrot','hot dog','pizza','donut','cake','chair','couch','potted plant','bed','dining table','toilet','tv','laptop','mouse','remote','keyboard','cell phone','microwave','oven','toaster','sink','refrigerator','book','clock','vase','scissors','teddy bear','hair drier','toothbrush'];
 
 /* ---------- 環境 ---------- */
-const THREADS = window.crossOriginIsolated ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)) : 1;
+/* ---------- 跨重新載入保存的狀態 ---------- */
+const LS = 'mb-state-v1';
+const S = Object.assign({ results: {}, rate: null, input: '', run: null, rateRun: null, devname: '', threads: 'auto' }, JSON.parse(localStorage.getItem(LS) || '{}'));
+const save = () => { S.devname = $('devname').value.trim(); localStorage.setItem(LS, JSON.stringify(S)); };
+$('devname').value = S.devname; $('devname').onchange = save;
+$('thr').value = S.threads; $('thr').onchange = () => { S.threads = $('thr').value; save(); location.reload(); };
+const THREADS = !window.crossOriginIsolated ? 1 : S.threads !== 'auto' ? +S.threads : Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
 let gpuInfo = null;
 try { const a = await navigator.gpu?.requestAdapter(); if (a) gpuInfo = { vendor: a.info?.vendor, architecture: a.info?.architecture, description: a.info?.description, f16: a.features.has('shader-f16') }; } catch {}
 const ENV = { version: VERSION, ua: navigator.userAgent, cores: navigator.hardwareConcurrency, crossOriginIsolated: window.crossOriginIsolated, wasmThreads: THREADS, webgpu: !!navigator.gpu, gpu: gpuInfo, swControlled: !!navigator.serviceWorker?.controller };
@@ -172,8 +181,12 @@ const C = [
  { id: 'cocossd-webgl', fw: 'tfjs', be: 'webgl', S: 300, name: 'COCO-SSD lite（目前基準）', lic: 'Apache', map: '約 22', q: true },
  { id: 'cocossd-wasm', fw: 'tfjs', be: 'wasm', S: 300, name: 'COCO-SSD lite（目前基準）', lic: 'Apache', map: '約 22', q: false },
 ];
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+// MediaPipe 在 iPhone Safari 會讓分頁連續當機（2026-12-18 實測），iPhone 預設不勾，且排在最後
+for (const c of C) if (c.fw === 'mp' && IOS) { c.q = false; c.iosCrash = true; }
+C.sort((a, b) => (a.fw === 'mp') - (b.fw === 'mp'));
 const fwLabel = c => c.fw === 'ort' ? `ONNX Runtime Web · ${c.ep === 'webgpu' ? 'WebGPU' : 'WASM'}` : c.fw === 'mp' ? `MediaPipe · ${c.delegate}` : `TF.js · ${c.be.toUpperCase()}`;
-$('cands').innerHTML = C.map(c => `<label class="chk"><input type="checkbox" value="${c.id}" ${c.q ? 'checked' : ''}><span><b>${esc(c.name)}</b><span class="tag ${c.lic === 'AGPL' ? 'agpl' : ''}">${c.lic}</span><br><span class="mut">${fwLabel(c)} · 輸入 ${c.S} · mAP ${c.map}</span></span></label>`).join('');
+$('cands').innerHTML = C.map(c => `<label class="chk"><input type="checkbox" value="${c.id}" ${c.q ? 'checked' : ''}><span><b>${esc(c.name)}</b><span class="tag ${c.lic === 'AGPL' ? 'agpl' : ''}">${c.lic}</span><br><span class="mut">${fwLabel(c)} · 輸入 ${c.S} · mAP ${c.map}${c.iosCrash ? ' · <b>iPhone 會當機，預設不測</b>' : ''}</span></span></label>`).join('');
 const setChecks = f => document.querySelectorAll('#cands input').forEach(i => i.checked = f(C.find(c => c.id === i.value)));
 $('selQuick').onclick = () => setChecks(c => c.q);
 $('selAll').onclick = () => setChecks(() => true);
@@ -268,6 +281,7 @@ async function getTf() {
 
 // 每個 runner：{ run(): Promise<{dets, inferMs}>, dispose() }
 async function makeRunner(c) {
+ dirty = true;
  if (c.fw === 'ort') {
   if (c.ep === 'webgpu' && !navigator.gpu) throw new Error('此瀏覽器不支援 WebGPU');
   const ort = await getOrt(c.ep);
@@ -321,7 +335,8 @@ async function makeRunner(c) {
 }
 
 /* ---------- 速度實測 ---------- */
-const R = { tool: 'dashcam-model-bench', version: VERSION, startedAt: new Date().toString(), deviceName: '', env: ENV, input: '', bench: {}, rate: null };
+const R = { tool: 'dashcam-model-bench', version: VERSION, startedAt: new Date().toString(), deviceName: '', env: ENV, input: S.input, bench: S.results, rate: S.rate };
+let dirty = false; // 本頁已載入過模型
 let stopFlag = false;
 const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
 const summarizeDets = dets => { const m = {}; for (const d of dets) m[d.label] = (m[d.label] || 0) + 1; return Object.entries(m).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}×${v}`).join(' '); };
@@ -352,32 +367,51 @@ function renderBench() {
  const cls = f => f >= 10 ? 'ok' : f >= 4 ? 'warn' : 'no';
  $('outBench').innerHTML = `<table><thead><tr><th>項目</th><th>框架</th><th class="num">FPS</th><th class="num">總時間 ms</th><th class="num">推論 ms</th><th class="num">p90 ms</th><th class="num">載入 s</th><th>最後一張偵測到</th></tr></thead><tbody>${rows.map(([id, r]) => r.error ? `<tr><td>${esc(r.name)}</td><td>${esc(r.fw)}</td><td colspan="6" class="no">${esc(r.error)}</td></tr>` : r.running ? `<tr><td>${esc(r.name)}</td><td>${esc(r.fw)}</td><td colspan="6">測試中…</td></tr>` : `<tr><td>${esc(r.name)}</td><td>${esc(r.fw)}</td><td class="num ${cls(r.fps)}">${r.fps}</td><td class="num">${r.avgMs}</td><td class="num">${r.inferMs}</td><td class="num">${r.p90Ms}</td><td class="num">${r.loadS}</td><td>${esc(r.dets || '（無）')}</td></tr>`).join('')}</tbody></table>`;
 }
-$('runBench').onclick = async () => {
+$('runBench').onclick = () => {
  const ids = [...document.querySelectorAll('#cands input:checked')].map(i => i.value);
  if (!ids.length) { $('sumBench').textContent = '請至少勾選一項'; return; }
+ for (const id of ids) delete R.bench[id];
+ S.run = { queue: ids, idx: 0, current: null, src: $('src').value, reload: $('reloadEach').checked };
+ save();
+ if (dirty && S.run.reload) { location.reload(); return; }
+ runQueue();
+};
+const CRASH = '頁面自動重整（多半是記憶體不足，瀏覽器重啟了分頁）';
+async function runQueue() {
+ const run = S.run;
  $('runBench').disabled = true; $('stopBench').disabled = false; stopFlag = false;
- $('sumBench').className = 'sum run'; $('sumBench').textContent = '開啟輸入畫面…';
- await openSource(); R.input = srcInfo; paint([]);
- for (const id of ids) {
-  if (stopFlag) break;
-  const c = C.find(x => x.id === id);
-  $('sumBench').textContent = `測試 ${c.name}（${fwLabel(c)}），第一次會下載模型…`;
-  R.bench[id] = { name: c.name, fw: fwLabel(c), running: true }; renderBench();
-  R.bench[id] = await bench(c); renderBench();
+ $('sumBench').className = 'sum run'; $('sumBench').textContent = `開啟輸入畫面…（第 ${run.idx + 1}/${run.queue.length} 項）`;
+ $('src').value = run.src; await openSource(); R.input = S.input = srcInfo; paint([]);
+ while (run.idx < run.queue.length && !stopFlag) {
+  const id = run.queue[run.idx], c = C.find(x => x.id === id);
+  $('sumBench').textContent = `第 ${run.idx + 1}/${run.queue.length} 項：${c.name}（${fwLabel(c)}），第一次會下載模型…`;
+  run.current = id; R.bench[id] = { name: c.name, fw: fwLabel(c), running: true }; save(); renderBench();
+  R.bench[id] = await bench(c);
+  run.current = null; run.idx++; save(); renderBench();
+  if (run.reload && run.idx < run.queue.length && !stopFlag) { closeSource(); $('sumBench').textContent = '重新載入頁面以釋放記憶體…'; await sleep(300); location.reload(); return; }
   await sleep(300);
  }
- closeSource();
+ closeSource(); S.run = null; save(); finishBench();
+}
+function finishBench() {
  const ok = Object.entries(R.bench).filter(([, r]) => r.fps).sort((a, b) => b[1].fps - a[1].fps);
  $('sumBench').className = ok.length ? 'sum ok' : 'sum no';
- $('sumBench').textContent = ok.length ? `最快：${ok[0][1].name}（${ok[0][1].fw}）${ok[0][1].fps} FPS` : '全部失敗';
+ $('sumBench').textContent = ok.length ? `最快：${ok[0][1].name}（${ok[0][1].fw}）${ok[0][1].fps} FPS` : (Object.keys(R.bench).length ? '全部失敗' : '尚未執行');
  if (ok.length) $('rateCand').value = ok[0][0];
  $('runBench').disabled = false; $('stopBench').disabled = true;
-};
-$('stopBench').onclick = () => { stopFlag = true; };
+}
+$('stopBench').onclick = () => { stopFlag = true; S.run = null; save(); };
+$('clearRes').onclick = () => { for (const k in R.bench) delete R.bench[k]; S.rate = R.rate = null; S.run = null; save(); renderBench(); $('outRate').innerHTML = ''; $('sumRate').textContent = '尚未執行'; finishBench(); };
+
 
 /* ---------- 降頻模擬 ---------- */
-$('runRate').onclick = async () => {
- const c = C.find(x => x.id === $('rateCand').value);
+$('runRate').onclick = () => {
+ S.rateRun = { id: $('rateCand').value, src: $('src').value, started: false }; save();
+ if (dirty) { location.reload(); return; }
+ runRate();
+};
+async function runRate() {
+ const c = C.find(x => x.id === S.rateRun.id); $('src').value = S.rateRun.src; S.rateRun.started = true; save();
  $('runRate').disabled = true; $('sumRate').className = 'sum run'; $('sumRate').textContent = `載入 ${c.name}…`;
  const d = { id: c.id, name: c.name, fw: fwLabel(c), rows: [] };
  let runner;
@@ -404,8 +438,8 @@ $('runRate').onclick = async () => {
   $('sumRate').className = 'sum ok'; $('sumRate').textContent = `完成：${c.name}（${fwLabel(c)}）`;
  } catch (e) { d.error = errStr(e); $('sumRate').className = 'sum no'; $('sumRate').textContent = '失敗：' + d.error; }
  try { runner?.dispose(); } catch {}
- closeSource(); R.rate = d; $('runRate').disabled = false;
-};
+ closeSource(); R.rate = S.rate = d; S.rateRun = null; save(); $('runRate').disabled = false;
+}
 const rateTable = d => `<table><thead><tr><th>目標頻率</th><th class="num">實際 次/秒</th><th class="num">每次 ms</th><th class="num">辨識佔用時間</th><th class="num">預覽 FPS</th><th class="num">最長卡頓 ms</th></tr></thead><tbody>${d.rows.map(r => `<tr><td>${r.target === '全速' ? '全速' : '每秒 ' + r.target + ' 次'}</td><td class="num">${r.achievedHz}</td><td class="num">${r.avgMs}</td><td class="num">${r.busyPct}%</td><td class="num">${r.previewFps}</td><td class="num">${r.maxGapMs}</td></tr>`).join('')}</tbody></table>`;
 
 /* ---------- 報告 ---------- */
@@ -425,7 +459,24 @@ $('copyText').onclick = () => copy(textSummary());
 $('copyJson').onclick = () => { R.deviceName = $('devname').value.trim(); copy(JSON.stringify(R, null, 2)); };
 $('clearCache').onclick = async () => { const k = await caches.keys(); for (const x of k) if (x.startsWith('model-bench-')) await caches.delete(x); $('cacheMsg').textContent = '已清除'; };
 $('src').onchange = async () => { await openSource(); grab(); paint([]); closeSource(); };
-window.__bench = { R, C, textSummary };
+/* ---------- 載入時接續 ---------- */
+if (!S.run) for (const k in R.bench) if (R.bench[k].running) delete R.bench[k];
+renderBench(); if (R.rate) $('outRate').innerHTML = rateTable(R.rate);
+if (S.rateRun) {
+ if (S.rateRun.started) { const c = C.find(x => x.id === S.rateRun.id); R.rate = S.rate = { id: c.id, name: c.name, fw: fwLabel(c), rows: [], error: CRASH }; S.rateRun = null; save(); $('sumRate').className = 'sum no'; $('sumRate').textContent = '失敗：' + CRASH; }
+ else { $('rateCand').value = S.rateRun.id; setTimeout(runRate, 500); }
+}
+if (S.run) {
+ if (S.run.current) {
+  const c = C.find(x => x.id === S.run.current); R.bench[c.id] = { name: c.name, fw: fwLabel(c), error: CRASH }; S.run.current = null; S.run.idx++;
+  // 同一框架的其他項目大多也會當機，直接略過，避免 Safari 顯示「重複發生問題」後停止
+  if (c.fw === 'mp') { const rest = S.run.queue.slice(S.run.idx); S.run.queue = S.run.queue.slice(0, S.run.idx).concat(rest.filter(id => C.find(x => x.id === id).fw !== 'mp')); for (const id of rest) { const x = C.find(y => y.id === id); if (x.fw === 'mp') R.bench[id] = { name: x.name, fw: fwLabel(x), error: '略過（同框架前一項當機）' }; } }
+  save(); renderBench();
+ }
+ if (S.run.idx < S.run.queue.length) { $('sumBench').className = 'sum run'; $('sumBench').textContent = '接續測試…'; setTimeout(runQueue, 800); }
+ else { S.run = null; save(); finishBench(); }
+} else if (!S.rateRun) finishBench();
+window.__bench = { R, C, S, textSummary };
 </script>
 </body>
 </html>
