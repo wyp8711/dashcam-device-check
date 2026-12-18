@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>行車記錄器裝置能力檢測</title>
+<link rel="icon" href="data:,">
+<meta name="description" content="檢測手機或電腦的鏡頭解析度與幀率、WebGPU、WebCodecs、感測器、儲存與語音能力，產生可複製的報告。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Noto+Sans+TC:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#10191e);--ink:light-dark(#121212,#e9eef0);--mut:light-dark(#55606a,#9fb0b8);--pan:light-dark(#e3ecf0,#18262d);--red:#e3120b;--sl:light-dark(#2e6f8e,#7fb6d1);--ok:light-dark(#11703a,#5fd18f);--no:light-dark(#b3261e,#ff8a80);--warn:light-dark(#8a5a00,#f2c05c);--line:light-dark(#cfd9de,#2b3c44)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,"Noto Sans TC",system-ui,sans-serif;overflow-x:clip}
+header{background:var(--pan);padding:0 16px 24px;border-bottom:1px solid var(--line)}
+.wrap{max-width:1040px;margin:0 auto}
+.tab{display:inline-block;background:var(--red);color:#fff;font-weight:700;padding:6px 12px;font-size:14px}
+h1{font-size:clamp(28px,5vw,44px);line-height:1.1;margin:16px 0 8px;font-weight:700}
+h2{font-size:20px;margin:0 0 4px}
+p{margin:6px 0}
+.mut{color:var(--mut);font-size:14px}
+button,input{font:inherit;font-size:16px}
+button{min-height:44px;padding:8px 16px;border:0;border-radius:6px;background:var(--sl);color:#fff;font-weight:600;cursor:pointer}
+button.alt{background:transparent;color:var(--ink);border:1px solid var(--line)}
+button.pri{background:var(--red)}
+button:disabled{opacity:.5;cursor:default}
+button:focus-visible,input:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+input[type=text]{min-height:44px;padding:8px 12px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);width:min(100%,320px)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+label.chk{display:flex;gap:6px;align-items:center;min-height:44px}
+main{padding:8px 16px 48px}
+section{padding:20px 0;border-bottom:1px solid var(--line)}
+.sum{font-weight:600}
+.sum.ok{color:var(--ok)}.sum.no{color:var(--no)}.sum.run{color:var(--sl)}.sum.warn{color:var(--warn)}
+pre{overflow-x:auto;background:var(--pan);padding:12px;border-radius:6px;font-size:13px;max-height:420px}
+details summary{cursor:pointer;color:var(--mut);font-size:14px;min-height:32px}
+table{border-collapse:collapse;width:100%;font-size:14px;margin:8px 0}
+th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:start;vertical-align:top}
+td.ok{color:var(--ok)}td.no{color:var(--no)}td.warn{color:var(--warn)}
+.scroll{overflow-x:auto}
+video{width:min(100%,360px);background:#000;border-radius:6px;display:block;margin:8px 0}
+textarea{width:100%;min-height:160px;font:13px/1.4 ui-monospace,Menlo,Consolas,monospace;background:var(--pan);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:8px}
+#report{position:sticky;bottom:0;background:var(--bg);border-top:2px solid var(--red);padding:8px 16px;z-index:5}
+ul{margin:4px 0;padding-inline-start:20px}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+<span class="tab">裝置能力檢測</span>
+<h1>這台裝置能當行車記錄器嗎？</h1>
+<p>依序按下面的按鈕，每一項會顯示結果。全部做完後按「複製報告」，把內容貼回對話即可。</p>
+<p class="mut">鏡頭、加速度、GPS 會跳出授權視窗，請按允許。測試時請保持螢幕亮著、不要切到其他 App。</p>
+<div class="row">
+ <input type="text" id="devname" placeholder="裝置名稱，例如 iPhone 15 Pro" aria-label="裝置名稱">
+ <span class="mut" id="browser"></span>
+</div>
+<div class="row">
+ <button class="pri" id="runQuick">1. 執行基本檢測（免授權）</button>
+ <button id="runCam">2. 鏡頭解析度與幀率</button>
+ <button id="runMotion">3. 加速度感測器</button>
+ <button id="runGeo">4. GPS</button>
+ <button id="runEnc">5. 編碼效能</button>
+ <button class="alt" id="runAI">6. AI 辨識速度（加分）</button>
+</div>
+</div></header>
+
+<main><div class="wrap" id="sections"></div></main>
+
+<div id="report"><div class="wrap row">
+ <button class="pri" id="copyJson">複製報告（JSON）</button>
+ <button class="alt" id="copyText">複製文字摘要</button>
+ <button class="alt" id="dl">下載 JSON</button>
+ <span class="mut" id="copyMsg" role="status"></span>
+</div></div>
+<div class="wrap" style="padding:0 16px 24px"><details><summary>手動複製（若複製按鈕無效）</summary><textarea id="rawOut" readonly></textarea></details></div>
+
+<script>
+{
+const VERSION = '2026-12-18.1';
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const errStr = e => e ? `${e.name || 'Error'}: ${e.message || e}` : 'unknown';
+const withTimeout = (p, ms, label) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${label || '操作'}逾時 ${ms}ms`)), ms))]);
+
+const R = { tool: 'dashcam-device-check', version: VERSION, startedAt: new Date().toString(), deviceName: '', sections: {} };
+
+const SECTIONS = [
+ ['env', '基本環境', '瀏覽器、作業系統、CPU 核心數、安全環境等。'],
+ ['camera', '鏡頭解析度與幀率', '對每顆鏡頭要求 320×240、720p、1080p、4K 與 15/30/60fps，回報實際拿到的值與實測幀率。'],
+ ['webgpu', 'WebGPU', '即時 AI 辨識的主要加速途徑。'],
+ ['webcodecs', 'WebCodecs 編碼支援', '用 isConfigSupported 檢查 H.264、HEVC、VP9、AV1 是否可編碼。'],
+ ['encode', '編碼效能', '實際編碼 1080p60，以及 1080p60 加 320×240 兩路同時編碼的速度（事故前 10 秒緩衝需要）。'],
+ ['mediarecorder', 'MediaRecorder 格式', '瀏覽器內建錄影可輸出的檔案格式。'],
+ ['motion', '加速度感測器', '事故偵測用。收集 5 秒資料並計算取樣率，請在測試時輕輕晃動裝置。'],
+ ['geolocation', 'GPS', '測速照相點比對用。約 20 秒，建議在室外或窗邊。'],
+ ['wakelock', '螢幕常亮（Wake Lock）', ''],
+ ['storage', '儲存空間', 'storage.estimate() 與 persist()。'],
+ ['opfs', 'OPFS 私有檔案系統', '寫入 8MB 測試檔量測寫入速度，之後刪除。'],
+ ['dirpicker', '資料夾選擇（外接儲存）', 'showDirectoryPicker 可讓使用者選擇硬碟或記憶卡上的資料夾。'],
+ ['speech', '語音合成', '測速/警車語音提示用，檢查是否有離線的中文（臺灣）語音。'],
+ ['sw', 'Service Worker', '離線 PWA 的基礎。'],
+ ['ai', 'AI 辨識速度（加分）', '用 COCO-SSD（MobileNet v2 lite）在 WebGPU 與 WebGL 上各跑 20 幀，量測 FPS。需要網路下載約 6MB 模型。這只是代表性的輕量模型，正式版會另選模型。'],
+];
+
+$('sections').innerHTML = SECTIONS.map(([id, t, d]) => `<section id="s-${id}"><h2>${t}</h2>${d ? `<p class="mut">${d}</p>` : ''}<p class="sum" id="sum-${id}">尚未執行</p><div id="out-${id}"></div><details><summary>原始資料</summary><pre id="raw-${id}"></pre></details></section>`).join('');
+
+function setSec(id, cls, summary, data, html) {
+ const s = $('sum-' + id); s.className = 'sum ' + (cls || ''); s.textContent = summary;
+ if (html !== undefined) $('out-' + id).innerHTML = html;
+ if (data !== undefined) { R.sections[id] = { summary, ...data }; $('raw-' + id).textContent = JSON.stringify(data, null, 2); }
+ refreshReport();
+}
+function refreshReport() { R.deviceName = $('devname').value; R.updatedAt = new Date().toString(); $('rawOut').value = JSON.stringify(R, null, 2); }
+$('devname').addEventListener('input', refreshReport);
+
+async function run(id, fn, btn) {
+ if (btn) btn.disabled = true;
+ setSec(id, 'run', '執行中…');
+ try { await fn(); }
+ catch (e) { setSec(id, 'no', '失敗：' + errStr(e), { error: errStr(e) }); }
+ finally { if (btn) btn.disabled = false; }
+}
+
+/* ---------- 基本環境 ---------- */
+async function testEnv() {
+ const n = navigator;
+ const simd = (() => { try { return WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,96,0,1,123,3,2,1,0,10,10,1,8,0,65,0,253,15,253,98,11])); } catch { return false; } })();
+ const d = {
+  userAgent: n.userAgent, platform: n.platform, language: n.language, languages: n.languages,
+  hardwareConcurrency: n.hardwareConcurrency ?? null, deviceMemoryGB: n.deviceMemory ?? null,
+  screen: { width: screen.width, height: screen.height, dpr: devicePixelRatio, orientation: screen.orientation?.type ?? null },
+  isSecureContext, crossOriginIsolated: self.crossOriginIsolated ?? false,
+  standalonePWA: matchMedia('(display-mode: standalone)').matches || n.standalone === true,
+  features: {
+   OffscreenCanvas: 'OffscreenCanvas' in window,
+   requestVideoFrameCallback: 'requestVideoFrameCallback' in HTMLVideoElement.prototype,
+   MediaStreamTrackProcessor: 'MediaStreamTrackProcessor' in window,
+   ImageCapture: 'ImageCapture' in window,
+   WebGL2: !!document.createElement('canvas').getContext('webgl2'),
+   WebNN: 'ml' in n,
+   wasmSIMD: simd,
+   SharedArrayBuffer: typeof SharedArrayBuffer !== 'undefined',
+   GenericSensorAccelerometer: 'Accelerometer' in window,
+   Notification: 'Notification' in window,
+   vibrate: 'vibrate' in n,
+   getBattery: 'getBattery' in n,
+   BackgroundFetch: 'BackgroundFetchManager' in window,
+   PeriodicBackgroundSync: 'PeriodicSyncManager' in window,
+  }
+ };
+ if (n.userAgentData) { try { d.uaData = await n.userAgentData.getHighEntropyValues(['platform','platformVersion','model','architecture','fullVersionList','mobile']); } catch (e) { d.uaDataError = errStr(e); } }
+ const short = d.uaData ? `${d.uaData.platform} ${d.uaData.platformVersion || ''}` : n.platform;
+ setSec('env', isSecureContext ? 'ok' : 'no', `${short} · ${n.hardwareConcurrency || '?'} 核心 · 安全環境 ${isSecureContext ? '是' : '否（鏡頭與感測器無法使用）'}`, d);
+}
+
+/* ---------- 鏡頭 ---------- */
+const SIZES = [['320', 320, 240], ['720p', 1280, 720], ['1080p', 1920, 1080], ['4K', 3840, 2160]];
+const FPS = [15, 30, 60];
+const stopS = s => s?.getTracks().forEach(t => t.stop());
+const gum = c => navigator.mediaDevices.getUserMedia({ video: c, audio: false });
+
+async function measureFps(stream, ms, video) {
+ const track = stream.getVideoTracks()[0];
+ video.srcObject = stream;
+ try { await withTimeout(video.play(), 4000, '播放'); } catch {}
+ if ('MediaStreamTrackProcessor' in window) {
+  const clone = track.clone();
+  const reader = new MediaStreamTrackProcessor({ track: clone }).readable.getReader();
+  let n = 0, t0 = null, tEnd = null;
+  const deadline = performance.now() + ms + 4000;
+  while (performance.now() < deadline) {
+   const r = await withTimeout(reader.read(), 3000, '讀取影格').catch(() => ({ done: true }));
+   if (r.done) break;
+   r.value.close();
+   const now = performance.now();
+   if (t0 === null) { t0 = now; continue; }
+   n++; tEnd = now;
+   if (now - t0 >= ms) break;
+  }
+  reader.cancel().catch(() => {}); clone.stop();
+  return { method: 'MediaStreamTrackProcessor', fps: tEnd ? +(n / ((tEnd - t0) / 1000)).toFixed(1) : null };
+ }
+ if (video.requestVideoFrameCallback) {
+  const fps = await new Promise(res => {
+   let t0 = null, f0 = 0, done = false;
+   const cb = (now, meta) => {
+    if (done) return;
+    if (t0 === null) { t0 = now; f0 = meta.presentedFrames; }
+    if (now - t0 >= ms) { done = true; res(+((meta.presentedFrames - f0) / ((now - t0) / 1000)).toFixed(1)); return; }
+    video.requestVideoFrameCallback(cb);
+   };
+   video.requestVideoFrameCallback(cb);
+   setTimeout(() => { if (!done) { done = true; res(null); } }, ms + 4000);
+  });
+  return { method: 'requestVideoFrameCallback（受螢幕更新率限制）', fps };
+ }
+ await sleep(ms);
+ return { method: 'none', fps: null };
+}
+
+async function pickCameras(all) {
+ const out = [];
+ const seen = new Set();
+ if (!all) {
+  for (const fm of ['environment', 'user']) {
+   try {
+    const s = await gum({ facingMode: { exact: fm } });
+    const t = s.getVideoTracks()[0]; const st = t.getSettings();
+    if (!seen.has(st.deviceId)) { seen.add(st.deviceId); out.push({ deviceId: st.deviceId, label: t.label, facing: fm }); }
+    stopS(s);
+   } catch {}
+  }
+  if (!out.length) { const s = await gum(true); const t = s.getVideoTracks()[0]; out.push({ deviceId: t.getSettings().deviceId, label: t.label, facing: t.getSettings().facingMode || 'default' }); stopS(s); }
+  return out;
+ }
+ const s = await gum(true); stopS(s);
+ const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+ return devs.map(d => ({ deviceId: d.deviceId, label: d.label, facing: '' }));
+}
+
+async function testCamera() {
+ if (!navigator.mediaDevices?.getUserMedia) { setSec('camera', 'no', '不支援 getUserMedia', { supported: false }); return; }
+ const all = $('allCams')?.checked;
+ const video = $('camVideo');
+ const devices = (await navigator.mediaDevices.enumerateDevices().catch(() => [])).filter(d => d.kind === 'videoinput');
+ const cams = await pickCameras(all);
+ const list = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput').map(d => d.label || '(無名稱)');
+ const data = { videoInputs: list, supportedConstraints: navigator.mediaDevices.getSupportedConstraints(), cameras: [] };
+ const total = cams.length * SIZES.length * FPS.length; let k = 0;
+ for (const cam of cams) {
+  const c = { label: cam.label, facing: cam.facing, capabilities: null, defaultSettings: null, tests: [] };
+  data.cameras.push(c);
+  try {
+   const s = await gum({ deviceId: { exact: cam.deviceId } });
+   const t = s.getVideoTracks()[0];
+   c.capabilities = t.getCapabilities ? t.getCapabilities() : null;
+   if (c.capabilities) delete c.capabilities.deviceId, delete c.capabilities.groupId;
+   c.defaultSettings = t.getSettings(); delete c.defaultSettings.deviceId; delete c.defaultSettings.groupId;
+   stopS(s);
+  } catch (e) { c.error = errStr(e); continue; }
+  for (const [name, w, h] of SIZES) for (const f of FPS) {
+   k++;
+   setSec('camera', 'run', `執行中 ${k}/${total}：${cam.label || cam.facing} ${name}@${f}`);
+   const test = { target: `${name}@${f}`, request: { width: w, height: h, fps: f } };
+   let s = null;
+   try {
+    try { s = await gum({ deviceId: { exact: cam.deviceId }, width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: f, max: f } }); }
+    catch (e1) { test.retryWithoutMax = errStr(e1); s = await gum({ deviceId: { exact: cam.deviceId }, width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: f } }); }
+    const st = s.getVideoTracks()[0].getSettings();
+    test.width = st.width; test.height = st.height; test.settingsFps = st.frameRate ?? null;
+    const m = await measureFps(s, 2000, video);
+    test.measuredFps = m.fps; test.measureMethod = m.method;
+    const big = Math.max(st.width || 0, st.height || 0), small = Math.min(st.width || 0, st.height || 0);
+    test.resOk = big >= w * 0.95 && small >= Math.min(h, w * 9 / 16) * 0.95;
+    const fpsRef = m.fps ?? st.frameRate;
+    test.fpsOk = fpsRef != null ? fpsRef >= f * 0.85 : null;
+   } catch (e) { test.error = errStr(e); }
+   stopS(s); video.srcObject = null;
+   c.tests.push(test);
+  }
+ }
+ const html = data.cameras.map(c => {
+  const rows = SIZES.map(([name]) => `<tr><th>${name}</th>${FPS.map(f => {
+   const t = c.tests.find(x => x.target === `${name}@${f}`);
+   if (!t) return '<td>—</td>';
+   if (t.error) return `<td class="no">失敗</td>`;
+   const cls = t.resOk && t.fpsOk ? 'ok' : (t.resOk || t.fpsOk ? 'warn' : 'no');
+   return `<td class="${cls}">${t.width}×${t.height}<br>設定 ${t.settingsFps != null ? (+t.settingsFps).toFixed(0) : '?'} / 實測 ${t.measuredFps ?? '?'} fps</td>`;
+  }).join('')}</tr>`).join('');
+  const cap = c.capabilities ? `能力上限：${c.capabilities.width?.max ?? '?'}×${c.capabilities.height?.max ?? '?'}，${c.capabilities.frameRate?.max ?? '?'} fps` : '瀏覽器未提供 getCapabilities';
+  return `<h3>${esc(c.label || '鏡頭')} ${c.facing ? `（${esc(c.facing)}）` : ''}</h3>${c.error ? `<p class="mut">${esc(c.error)}</p>` : `<p class="mut">${esc(cap)}</p><div class="scroll"><table><thead><tr><th>解析度</th>${FPS.map(f => `<th>${f} fps</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`}`;
+ }).join('');
+ const any1080p60 = data.cameras.some(c => c.tests.some(t => t.target === '1080p@60' && t.resOk && t.fpsOk));
+ const any4k = data.cameras.some(c => c.tests.some(t => t.target.startsWith('4K') && t.resOk));
+ setSec('camera', any1080p60 ? 'ok' : 'warn', `測了 ${data.cameras.length} 顆鏡頭 · 1080p60 ${any1080p60 ? '可達成' : '未達成'} · 4K ${any4k ? '可開啟' : '不可'}`, data, `<p class="mut">綠色＝解析度與幀率都達到，黃色＝只達到一項，紅色＝都沒達到。</p>${html}`);
+}
+
+/* ---------- WebGPU ---------- */
+async function testWebGPU() {
+ if (!navigator.gpu) { setSec('webgpu', 'no', '不支援 WebGPU（navigator.gpu 不存在）', { available: false }); return; }
+ const d = { available: true, preferredCanvasFormat: navigator.gpu.getPreferredCanvasFormat?.() };
+ const a = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+ if (!a) { setSec('webgpu', 'no', 'navigator.gpu 存在，但取不到 adapter', { ...d, adapter: null }); return; }
+ let info = a.info;
+ if (!info && a.requestAdapterInfo) { try { info = await a.requestAdapterInfo(); } catch {} }
+ d.adapterInfo = info ? { vendor: info.vendor, architecture: info.architecture, device: info.device, description: info.description, subgroupMinSize: info.subgroupMinSize, subgroupMaxSize: info.subgroupMaxSize } : null;
+ d.isFallbackAdapter = a.isFallbackAdapter ?? info?.isFallbackAdapter ?? null;
+ d.features = [...a.features].sort();
+ const L = a.limits; d.limits = {};
+ for (const k of ['maxBufferSize','maxStorageBufferBindingSize','maxTextureDimension2D','maxComputeWorkgroupStorageSize','maxComputeInvocationsPerWorkgroup','maxComputeWorkgroupSizeX','maxStorageBuffersPerShaderStage']) d.limits[k] = L[k];
+ try { const dev = await a.requestDevice(); d.deviceOk = true; dev.destroy(); } catch (e) { d.deviceOk = false; d.deviceError = errStr(e); }
+ const name = d.adapterInfo ? [d.adapterInfo.vendor, d.adapterInfo.architecture, d.adapterInfo.description].filter(Boolean).join(' / ') : '（未提供 adapter 資訊）';
+ setSec('webgpu', d.deviceOk ? 'ok' : 'warn', `可用 · ${name || '（adapter 資訊為空）'} · shader-f16 ${d.features.includes('shader-f16') ? '有' : '無'}`, d);
+}
+
+/* ---------- WebCodecs ---------- */
+const ENC_TESTS = [
+ ['H.264 320×240@15', 'avc1.42E01E', 320, 240, 15, 300000],
+ ['H.264 720p@30', 'avc1.4D401F', 1280, 720, 30, 3000000],
+ ['H.264 1080p@30', 'avc1.640028', 1920, 1080, 30, 6000000],
+ ['H.264 1080p@60', 'avc1.64002A', 1920, 1080, 60, 10000000],
+ ['H.264 4K@30', 'avc1.640033', 3840, 2160, 30, 25000000],
+ ['HEVC 1080p@60', 'hvc1.1.6.L123.B0', 1920, 1080, 60, 8000000],
+ ['VP9 1080p@60', 'vp09.00.41.08', 1920, 1080, 60, 8000000],
+ ['AV1 1080p@60', 'av01.0.09M.08', 1920, 1080, 60, 6000000],
+ ['VP9 4K@30', 'vp09.00.51.08', 3840, 2160, 30, 20000000],
+ ['AV1 4K@30', 'av01.0.12M.08', 3840, 2160, 30, 15000000],
+];
+async function testWebCodecs() {
+ if (!('VideoEncoder' in window)) { setSec('webcodecs', 'no', '不支援 WebCodecs VideoEncoder', { supported: false }); return; }
+ const results = [];
+ for (const [label, codec, width, height, framerate, bitrate] of ENC_TESTS) {
+  const r = { label, codec };
+  for (const hw of ['prefer-hardware', 'prefer-software']) {
+   try { const s = await VideoEncoder.isConfigSupported({ codec, width, height, framerate, bitrate, hardwareAcceleration: hw }); r[hw] = !!s.supported; }
+   catch (e) { r[hw] = false; r[hw + 'Error'] = errStr(e); }
+  }
+  try { const s = await VideoEncoder.isConfigSupported({ codec, width, height, framerate, bitrate, latencyMode: 'realtime' }); r.realtime = !!s.supported; } catch { r.realtime = false; }
+  results.push(r);
+ }
+ const audio = {};
+ if ('AudioEncoder' in window) for (const [k, codec] of [['AAC', 'mp4a.40.2'], ['Opus', 'opus']]) {
+  try { audio[k] = !!(await AudioEncoder.isConfigSupported({ codec, sampleRate: 48000, numberOfChannels: 1, bitrate: 64000 })).supported; } catch { audio[k] = false; }
+ }
+ const yn = v => v ? '✓' : '✗';
+ const html = `<div class="scroll"><table><thead><tr><th>設定</th><th>硬體</th><th>軟體</th><th>realtime</th></tr></thead><tbody>${results.map(r => `<tr><td>${r.label}</td><td class="${r['prefer-hardware'] ? 'ok' : 'no'}">${yn(r['prefer-hardware'])}</td><td class="${r['prefer-software'] ? 'ok' : 'no'}">${yn(r['prefer-software'])}</td><td>${yn(r.realtime)}</td></tr>`).join('')}</tbody></table></div><p class="mut">音訊編碼：AAC ${yn(audio.AAC)}，Opus ${yn(audio.Opus)}</p>`;
+ const h264 = results.find(r => r.label === 'H.264 1080p@60');
+ const ok = h264['prefer-hardware'] || h264['prefer-software'];
+ setSec('webcodecs', ok ? 'ok' : 'warn', `H.264 1080p60 ${ok ? '可編碼' : '不支援'}${h264['prefer-hardware'] ? '（硬體）' : ''} · 支援 ${results.filter(r => r['prefer-hardware'] || r['prefer-software']).length}/${results.length} 種設定`, { video: results, audio }, html);
+}
+
+/* ---------- 編碼效能 ---------- */
+async function benchEncode(specs, frames) {
+ const outs = specs.map(() => ({ chunks: 0, bytes: 0, error: null }));
+ const encs = [];
+ for (let i = 0; i < specs.length; i++) {
+  const s = specs[i];
+  let cfg = { codec: s.codec, width: s.width, height: s.height, framerate: s.framerate, bitrate: s.bitrate, latencyMode: 'realtime', hardwareAcceleration: 'prefer-hardware' };
+  if (!(await VideoEncoder.isConfigSupported(cfg)).supported) { delete cfg.latencyMode; }
+  if (!(await VideoEncoder.isConfigSupported(cfg)).supported) { cfg.hardwareAcceleration = 'no-preference'; }
+  if (!(await VideoEncoder.isConfigSupported(cfg)).supported) return { supported: false, spec: s };
+  const e = new VideoEncoder({ output: c => { outs[i].chunks++; outs[i].bytes += c.byteLength; }, error: er => { outs[i].error = errStr(er); } });
+  e.configure(cfg); encs.push(e); s.usedConfig = { latencyMode: cfg.latencyMode || null, hardwareAcceleration: cfg.hardwareAcceleration };
+ }
+ const cvs = specs.map(s => new OffscreenCanvas(s.width, s.height));
+ const ctx = cvs.map(c => c.getContext('2d'));
+ const base = specs[0];
+ const waitQ = async e => { while (e.encodeQueueSize > 4) await sleep(1); };
+ const t0 = performance.now();
+ for (let f = 0; f < frames; f++) {
+  const g = ctx[0];
+  g.fillStyle = `hsl(${(f * 7) % 360} 60% 40%)`; g.fillRect(0, 0, base.width, base.height);
+  for (let j = 0; j < 30; j++) { g.fillStyle = `hsl(${(j * 37 + f * 3) % 360} 80% 60%)`; g.fillRect((j * 97 + f * 11) % base.width, (j * 53 + f * 5) % base.height, 120, 90); }
+  g.fillStyle = '#fff'; g.font = '64px sans-serif'; g.fillText('frame ' + f, 40, 100);
+  for (let i = 0; i < specs.length; i++) {
+   if (f % (specs[i].every || 1)) continue;
+   if (i > 0) ctx[i].drawImage(cvs[0], 0, 0, specs[i].width, specs[i].height);
+   await waitQ(encs[i]);
+   const vf = new VideoFrame(cvs[i], { timestamp: Math.round(f / (specs[i].every || 1) * 1e6 / specs[i].framerate) });
+   encs[i].encode(vf, { keyFrame: f % (base.framerate * 2) === 0 });
+   vf.close();
+  }
+ }
+ await Promise.all(encs.map(e => e.flush()));
+ const sec = (performance.now() - t0) / 1000;
+ encs.forEach(e => e.close());
+ return { supported: true, frames, seconds: +sec.toFixed(2), fps: +(frames / sec).toFixed(1), encoders: specs.map((s, i) => ({ codec: s.codec, size: `${s.width}x${s.height}`, framerate: s.framerate, used: s.usedConfig, chunks: outs[i].chunks, kbps: +(outs[i].bytes * 8 / 1000 / (outs[i].chunks / s.framerate || 1)).toFixed(0), error: outs[i].error })) };
+}
+async function testEncode() {
+ if (!('VideoEncoder' in window) || !('OffscreenCanvas' in window)) { setSec('encode', 'no', '不支援 WebCodecs 或 OffscreenCanvas', { supported: false }); return; }
+ const H1080 = { codec: 'avc1.64002A', width: 1920, height: 1080, framerate: 60, bitrate: 10000000 };
+ const d = {};
+ setSec('encode', 'run', '執行中：H.264 1080p60 單路…');
+ d.single1080p60 = await benchEncode([{ ...H1080 }], 240);
+ setSec('encode', 'run', '執行中：1080p60 + 320×240@15 兩路同時…');
+ d.dual = await benchEncode([{ ...H1080 }, { codec: 'avc1.42E01E', width: 320, height: 240, framerate: 15, bitrate: 300000, every: 4 }], 240);
+ const ok = d.dual.supported && d.dual.fps >= 60;
+ const fmt = r => r.supported ? `${r.fps} fps` : '不支援';
+ setSec('encode', ok ? 'ok' : 'warn', `1080p60 單路 ${fmt(d.single1080p60)} · 兩路同時 ${fmt(d.dual)}（需 ≥ 60 才能即時）`, { ...d, note: '包含在 CPU 上產生測試畫面的時間，屬保守估計。' });
+}
+
+/* ---------- MediaRecorder ---------- */
+function testMediaRecorder() {
+ if (!('MediaRecorder' in window)) { setSec('mediarecorder', 'no', '不支援 MediaRecorder', { supported: false }); return; }
+ const types = ['video/mp4', 'video/mp4;codecs=avc1', 'video/mp4;codecs=avc1.64002A', 'video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4;codecs=hvc1', 'video/mp4;codecs=av01', 'video/mp4;codecs=vp9', 'video/webm', 'video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm;codecs=av01', 'video/webm;codecs=h264', 'video/webm;codecs=vp9,opus', 'video/x-matroska;codecs=avc1'];
+ const res = Object.fromEntries(types.map(t => [t, MediaRecorder.isTypeSupported(t)]));
+ const yes = types.filter(t => res[t]);
+ setSec('mediarecorder', yes.length ? 'ok' : 'no', `支援 ${yes.length} 種：${yes.join('、') || '無'}`, { isTypeSupported: res });
+}
+
+/* ---------- 加速度 ---------- */
+async function testMotion() {
+ if (typeof DeviceMotionEvent === 'undefined') { setSec('motion', 'no', '不支援 DeviceMotionEvent', { supported: false }); return; }
+ const d = { supported: true, permission: 'not-required' };
+ if (typeof DeviceMotionEvent.requestPermission === 'function') {
+  d.permission = await DeviceMotionEvent.requestPermission();
+  if (d.permission !== 'granted') { setSec('motion', 'no', '使用者未授權動作感測器', d); return; }
+ }
+ setSec('motion', 'run', '收集中 5 秒，請輕輕晃動裝置…');
+ const ts = []; let interval = null, maxG = 0, hasLinear = false, hasRot = false, sample = null;
+ const h = e => {
+  ts.push(performance.now()); interval = e.interval;
+  const a = e.accelerationIncludingGravity;
+  if (a && a.x != null) { const g = Math.hypot(a.x, a.y, a.z) / 9.81; if (g > maxG) maxG = g; sample = { x: a.x, y: a.y, z: a.z }; }
+  if (e.acceleration && e.acceleration.x != null) hasLinear = true;
+  if (e.rotationRate && e.rotationRate.alpha != null) hasRot = true;
+ };
+ addEventListener('devicemotion', h);
+ await sleep(5000);
+ removeEventListener('devicemotion', h);
+ d.events = ts.length;
+ d.measuredHz = ts.length > 1 ? +((ts.length - 1) / ((ts[ts.length - 1] - ts[0]) / 1000)).toFixed(1) : 0;
+ d.reportedIntervalMs = interval; d.maxG = +maxG.toFixed(2); d.hasLinearAcceleration = hasLinear; d.hasRotationRate = hasRot; d.lastSample = sample;
+ if ('Accelerometer' in window) {
+  try {
+   const acc = new Accelerometer({ frequency: 60 }); let n = 0; const t0 = performance.now();
+   acc.addEventListener('reading', () => n++); acc.addEventListener('error', ev => d.genericSensorError = errStr(ev.error));
+   acc.start(); await sleep(2000); acc.stop();
+   d.genericSensorHz = +(n / ((performance.now() - t0) / 1000)).toFixed(1);
+  } catch (e) { d.genericSensorError = errStr(e); }
+ }
+ if (!ts.length) setSec('motion', 'no', '5 秒內沒有收到任何事件（電腦通常沒有加速度計）', d);
+ else setSec('motion', 'ok', `取樣率約 ${d.measuredHz} Hz · 最大 ${d.maxG} g · 去重力加速度 ${hasLinear ? '有' : '無'} · 陀螺儀 ${hasRot ? '有' : '無'}`, d);
+}
+
+/* ---------- GPS ---------- */
+async function testGeo() {
+ if (!('geolocation' in navigator)) { setSec('geolocation', 'no', '不支援 Geolocation', { supported: false }); return; }
+ const fixes = []; const t0 = performance.now(); let err = null;
+ setSec('geolocation', 'run', '等待定位中（最多 20 秒）…');
+ const id = navigator.geolocation.watchPosition(p => {
+  const c = p.coords;
+  fixes.push({ t: +((performance.now() - t0) / 1000).toFixed(1), accuracy: c.accuracy, altitude: c.altitude, altitudeAccuracy: c.altitudeAccuracy, speed: c.speed, heading: c.heading });
+  setSec('geolocation', 'run', `已取得 ${fixes.length} 筆定位，精度 ${Math.round(c.accuracy)} 公尺…`);
+ }, e => { err = `${e.code}: ${e.message}`; }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+ for (let i = 0; i < 40 && fixes.length < 8 && !(err && !fixes.length); i++) await sleep(500);
+ navigator.geolocation.clearWatch(id);
+ const d = { fixes, error: err };
+ if (!fixes.length) { setSec('geolocation', 'no', '沒有取得定位：' + (err || '逾時'), d); return; }
+ d.firstFixSec = fixes[0].t;
+ d.bestAccuracyM = Math.min(...fixes.map(f => f.accuracy));
+ d.speedField = fixes.some(f => f.speed != null) ? '有數值' : '皆為 null（靜止時常見）';
+ d.headingField = fixes.some(f => f.heading != null && !isNaN(f.heading)) ? '有數值' : '皆為 null/NaN（靜止時常見）';
+ if (fixes.length > 1) d.avgIntervalSec = +((fixes[fixes.length - 1].t - fixes[0].t) / (fixes.length - 1)).toFixed(2);
+ setSec('geolocation', 'ok', `首次定位 ${d.firstFixSec} 秒 · 最佳精度 ${Math.round(d.bestAccuracyM)} 公尺 · 速度欄位 ${d.speedField} · 更新間隔 ${d.avgIntervalSec ?? '?'} 秒`, d);
+}
+
+/* ---------- Wake Lock ---------- */
+async function testWakeLock() {
+ if (!('wakeLock' in navigator)) { setSec('wakelock', 'no', '不支援 Wake Lock API', { supported: false }); return; }
+ const l = await navigator.wakeLock.request('screen');
+ const d = { supported: true, acquired: !l.released, type: l.type };
+ await l.release();
+ setSec('wakelock', 'ok', '可以讓螢幕保持常亮', d);
+}
+
+/* ---------- Storage ---------- */
+async function testStorage() {
+ if (!navigator.storage?.estimate) { setSec('storage', 'no', '不支援 StorageManager', { supported: false }); return; }
+ const est = await navigator.storage.estimate();
+ const d = { quotaGB: +(est.quota / 1e9).toFixed(2), usageMB: +(est.usage / 1e6).toFixed(2), usageDetails: est.usageDetails ?? null };
+ d.persistedBefore = navigator.storage.persisted ? await navigator.storage.persisted() : null;
+ try { d.persistResult = navigator.storage.persist ? await navigator.storage.persist() : null; } catch (e) { d.persistError = errStr(e); }
+ d.persistedAfter = navigator.storage.persisted ? await navigator.storage.persisted() : null;
+ setSec('storage', 'ok', `可用配額約 ${d.quotaGB} GB · persist() ${d.persistResult === true ? '成功（不會被自動清除）' : d.persistResult === false ? '被拒絕（空間不足時可能被瀏覽器清除）' : '不支援'}`, d);
+}
+
+/* ---------- OPFS ---------- */
+const SYNC_WORKER = `onmessage = async () => {
+ try {
+  const root = await navigator.storage.getDirectory();
+  const fh = await root.getFileHandle('probe-sync.bin', { create: true });
+  if (!fh.createSyncAccessHandle) { postMessage({ ok: false, error: 'createSyncAccessHandle 不存在' }); return; }
+  const h = await fh.createSyncAccessHandle();
+  const buf = new Uint8Array(1024 * 1024); for (let i = 0; i < buf.length; i++) buf[i] = i & 255;
+  const t = performance.now();
+  for (let i = 0; i < 32; i++) h.write(buf, { at: i * buf.length });
+  h.flush(); const dt = performance.now() - t; h.close();
+  await root.removeEntry('probe-sync.bin');
+  postMessage({ ok: true, mb: 32, ms: Math.round(dt), MBps: +(32 / (dt / 1000)).toFixed(1) });
+ } catch (e) { postMessage({ ok: false, error: e.name + ': ' + e.message }); }
+};`;
+async function testOPFS() {
+ if (!navigator.storage?.getDirectory) { setSec('opfs', 'no', '不支援 OPFS', { supported: false }); return; }
+ const d = { supported: true };
+ const root = await navigator.storage.getDirectory();
+ const fh = await root.getFileHandle('probe.bin', { create: true });
+ d.createWritable = typeof fh.createWritable === 'function';
+ if (d.createWritable) {
+  const buf = new Uint8Array(8 * 1024 * 1024);
+  const t = performance.now(); const w = await fh.createWritable(); await w.write(buf); await w.close();
+  const dt = performance.now() - t; d.writableMBps = +(8 / (dt / 1000)).toFixed(1);
+  const f = await fh.getFile(); d.readBackBytes = f.size;
+ }
+ await root.removeEntry('probe.bin');
+ try {
+  const url = URL.createObjectURL(new Blob([SYNC_WORKER], { type: 'text/javascript' }));
+  const w = new Worker(url);
+  d.syncAccessHandle = await withTimeout(new Promise(r => { w.onmessage = e => r(e.data); w.onerror = e => r({ ok: false, error: e.message }); w.postMessage(1); }), 20000, 'Worker');
+  w.terminate(); URL.revokeObjectURL(url);
+ } catch (e) { d.syncAccessHandle = { ok: false, error: errStr(e) }; }
+ const s = d.syncAccessHandle;
+ setSec('opfs', 'ok', `可用 · createWritable ${d.createWritable ? `${d.writableMBps} MB/s` : '不支援'} · SyncAccessHandle ${s.ok ? `${s.MBps} MB/s` : '不可用'}`, d);
+}
+
+/* ---------- 資料夾選擇 ---------- */
+function testDirPickerSupport() {
+ const d = { showDirectoryPicker: 'showDirectoryPicker' in window, showSaveFilePicker: 'showSaveFilePicker' in window, webkitdirectoryInput: 'webkitdirectory' in document.createElement('input') };
+ setSec('dirpicker', d.showDirectoryPicker ? 'ok' : 'no', d.showDirectoryPicker ? '支援，可選擇外接硬碟或記憶卡上的資料夾（下方可實測寫入）' : '不支援 showDirectoryPicker（無法由網頁直接寫入使用者選的資料夾）', d,
+  d.showDirectoryPicker ? '<div class="row"><button class="alt" id="pickDir">選擇資料夾並測試寫入 32MB</button></div>' : '');
+ if (d.showDirectoryPicker) $('pickDir').addEventListener('click', () => run('dirpicker', async () => {
+  const dir = await showDirectoryPicker({ mode: 'readwrite' });
+  const fh = await dir.getFileHandle('dashcam-probe.bin', { create: true });
+  const buf = new Uint8Array(1024 * 1024);
+  const t = performance.now(); const w = await fh.createWritable();
+  for (let i = 0; i < 32; i++) await w.write(buf);
+  await w.close(); const dt = performance.now() - t;
+  await dir.removeEntry('dashcam-probe.bin');
+  const r = { ...d, picked: dir.name, writeMB: 32, writeMs: Math.round(dt), writeMBps: +(32 / (dt / 1000)).toFixed(1) };
+  setSec('dirpicker', 'ok', `資料夾「${dir.name}」寫入 ${r.writeMBps} MB/s（含瀏覽器安全檢查時間）`, r);
+ }));
+}
+
+/* ---------- 語音 ---------- */
+async function testSpeech() {
+ if (!('speechSynthesis' in window)) { setSec('speech', 'no', '不支援 speechSynthesis', { supported: false }); return; }
+ let v = speechSynthesis.getVoices();
+ if (!v.length) { await Promise.race([new Promise(r => speechSynthesis.addEventListener('voiceschanged', r, { once: true })), sleep(3000)]); v = speechSynthesis.getVoices(); }
+ const zh = v.filter(x => /^(zh|cmn|yue)/i.test(x.lang)).map(x => ({ name: x.name, lang: x.lang, localService: x.localService, default: x.default }));
+ const tw = zh.filter(x => /TW|Hant/i.test(x.lang));
+ const d = { totalVoices: v.length, zhVoices: zh, hasZhTW: tw.length > 0, hasZhTWLocal: tw.some(x => x.localService) };
+ const html = `<div class="row"><button class="alt" id="speakBtn">播放測試語音</button></div>${zh.length ? `<div class="scroll"><table><thead><tr><th>名稱</th><th>語言</th><th>離線</th></tr></thead><tbody>${zh.map(x => `<tr><td>${esc(x.name)}</td><td>${esc(x.lang)}</td><td class="${x.localService ? 'ok' : 'warn'}">${x.localService ? '是' : '否'}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
+ setSec('speech', d.hasZhTWLocal ? 'ok' : d.hasZhTW ? 'warn' : 'no', `共 ${v.length} 個語音 · 中文 ${zh.length} 個 · zh-TW ${d.hasZhTW ? '有' : '無'} · zh-TW 離線 ${d.hasZhTWLocal ? '有' : '無'}`, d, html);
+ $('speakBtn').addEventListener('click', () => {
+  const u = new SpeechSynthesisUtterance('前方五百公尺有測速照相，速限六十公里');
+  const pick = v.find(x => /zh[-_]TW/i.test(x.lang) && x.localService) || v.find(x => /zh[-_]TW/i.test(x.lang)) || v.find(x => /^zh/i.test(x.lang));
+  if (pick) u.voice = pick; u.lang = pick?.lang || 'zh-TW';
+  speechSynthesis.cancel(); speechSynthesis.speak(u);
+ });
+}
+
+/* ---------- Service Worker ---------- */
+async function testSW() {
+ if (!('serviceWorker' in navigator)) { setSec('sw', 'no', '不支援 Service Worker', { supported: false }); return; }
+ const reg = await navigator.serviceWorker.register('./sw.js');
+ const ready = await withTimeout(navigator.serviceWorker.ready, 8000, 'SW ready').catch(e => ({ error: errStr(e) }));
+ const d = { supported: true, scope: reg.scope, active: !!(ready.active || reg.active), state: (reg.active || reg.installing || reg.waiting)?.state ?? null, error: ready.error ?? null };
+ setSec('sw', d.active ? 'ok' : 'warn', d.active ? '可註冊，離線 PWA 可行' : '已註冊但尚未啟用：' + (d.error || d.state), d);
+}
+
+/* ---------- AI 效能 ---------- */
+const loadScript = src => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('無法載入 ' + src)); document.head.appendChild(s); });
+async function testAI() {
+ setSec('ai', 'run', '下載 TensorFlow.js 與模型中…');
+ if (!window.tf) await loadScript('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js');
+ const has = b => !!tf.engine().registryFactory[b];
+ if (navigator.gpu && !has('webgpu')) { try { await loadScript('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-webgpu@4.22.0/dist/tf-backend-webgpu.min.js'); } catch {} }
+ if (!window.cocoSsd) await loadScript('https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js');
+ const video = $('camVideo'); let stream = null; let input;
+ try {
+  stream = await gum({ facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } });
+  video.srcObject = stream; await video.play(); input = video;
+ } catch {
+  const c = document.createElement('canvas'); c.width = 640; c.height = 360; const g = c.getContext('2d');
+  g.fillStyle = '#556'; g.fillRect(0, 0, 640, 360); g.fillStyle = '#ccc'; g.fillRect(200, 150, 240, 120); input = c;
+ }
+ const d = { model: 'coco-ssd lite_mobilenet_v2', input: input === video ? `camera ${video.videoWidth}x${video.videoHeight}` : 'synthetic 640x360', backends: {} };
+ for (const b of ['webgpu', 'webgl']) {
+  if (!has(b)) { d.backends[b] = { available: false }; continue; }
+  try {
+   setSec('ai', 'run', `在 ${b} 上載入模型並暖機…`);
+   const ok = await tf.setBackend(b); await tf.ready();
+   if (!ok) { d.backends[b] = { available: false }; continue; }
+   const model = await cocoSsd.load({ base: 'lite_mobilenet_v2' });
+   const cv = document.createElement('canvas'); cv.width = input.videoWidth || input.width; cv.height = input.videoHeight || input.height;
+   const cg = cv.getContext('2d');
+   const step = () => { cg.drawImage(input, 0, 0, cv.width, cv.height); return model.detect(cv); };
+   for (let i = 0; i < 3; i++) await step();
+   const N = 20; const t = performance.now(); let last = [];
+   for (let i = 0; i < N; i++) last = await step();
+   const ms = (performance.now() - t) / N;
+   d.backends[b] = { available: true, note: '每幀含把鏡頭畫面複製到 canvas 的時間', avgMs: +ms.toFixed(1), fps: +(1000 / ms).toFixed(1), lastDetections: last.map(x => `${x.class} ${(x.score * 100).toFixed(0)}%`) };
+   model.dispose();
+  } catch (e) { d.backends[b] = { available: true, error: errStr(e) }; }
+ }
+ stopS(stream); video.srcObject = null;
+ const g = d.backends.webgpu, w = d.backends.webgl;
+ const f = x => x?.fps ? `${x.fps} FPS` : (x?.available === false ? '不可用' : '失敗');
+ setSec('ai', (g?.fps || w?.fps) ? 'ok' : 'no', `WebGPU ${f(g)} · WebGL ${f(w)}`, d);
+}
+
+/* ---------- 綁定 ---------- */
+$('out-camera').innerHTML = '<label class="chk"><input type="checkbox" id="allCams"> 測試所有鏡頭（iPhone 會含超廣角、望遠，耗時較久）</label><video id="camVideo" playsinline muted autoplay></video>';
+const camHolder = $('out-camera');
+const keepCamUI = fn => async () => { const v = $('camVideo'), chk = $('allCams').parentElement; await fn(); if (!$('camVideo')) camHolder.prepend(chk, v); };
+$('runQuick').addEventListener('click', async e => {
+ const b = e.currentTarget; b.disabled = true;
+ for (const [id, fn] of [['env', testEnv], ['webgpu', testWebGPU], ['webcodecs', testWebCodecs], ['mediarecorder', testMediaRecorder], ['wakelock', testWakeLock], ['storage', testStorage], ['opfs', testOPFS], ['dirpicker', testDirPickerSupport], ['speech', testSpeech], ['sw', testSW]]) await run(id, fn);
+ b.disabled = false;
+});
+$('runCam').addEventListener('click', e => run('camera', keepCamUI(testCamera), e.currentTarget));
+$('runMotion').addEventListener('click', e => run('motion', testMotion, e.currentTarget));
+$('runGeo').addEventListener('click', e => run('geolocation', testGeo, e.currentTarget));
+$('runEnc').addEventListener('click', e => run('encode', testEncode, e.currentTarget));
+$('runAI').addEventListener('click', e => run('ai', keepCamUI(testAI), e.currentTarget));
+
+function textSummary() {
+ refreshReport();
+ return [`裝置：${R.deviceName || '(未填)'}`, `UA：${navigator.userAgent}`, ...SECTIONS.map(([id, t]) => `${t}：${R.sections[id]?.summary || '未執行'}`)].join('\n');
+}
+async function copy(text) {
+ try { await navigator.clipboard.writeText(text); $('copyMsg').textContent = '已複製'; }
+ catch { const ta = $('rawOut'); ta.value = text; ta.closest('details').open = true; ta.select(); try { document.execCommand('copy'); $('copyMsg').textContent = '已複製'; } catch { $('copyMsg').textContent = '請從下方文字框手動複製'; } }
+ setTimeout(() => $('copyMsg').textContent = '', 3000);
+}
+$('copyJson').addEventListener('click', () => { refreshReport(); copy(JSON.stringify(R, null, 2)); });
+$('copyText').addEventListener('click', () => copy(textSummary()));
+$('dl').addEventListener('click', () => {
+ refreshReport();
+ const a = document.createElement('a');
+ a.href = URL.createObjectURL(new Blob([JSON.stringify(R, null, 2)], { type: 'application/json' }));
+ a.download = `device-check-${(R.deviceName || 'device').replace(/[^\w-]+/g, '_')}.json`;
+ document.body.appendChild(a); a.click(); a.remove();
+});
+$('browser').textContent = `版本 ${VERSION}`;
+refreshReport();
+}
+</script>
+</body>
+</html>
