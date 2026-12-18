@@ -2,8 +2,9 @@ import { Store, canPickFolder, storageEstimate } from './storage.js';
 import { Recorder, QUALITY } from './recorder.js';
 import { SpeedCams, HeadingTracker, distance } from './speedcam.js';
 import { unlockAudio, notify, voiceInfo } from './alerts.js';
+import { Detector, LABELS } from './detect.js';
 
-const VERSION = '2026-12-18.1';
+const VERSION = '2026-12-18.2';
 const $ = s => document.querySelector(s);
 const GB = 1024 ** 3;
 const fmtBytes = b => b >= GB ? (b / GB).toFixed(2) + ' GB' : (b / 1024 ** 2).toFixed(1) + ' MB';
@@ -12,7 +13,7 @@ const fmtBytes = b => b >= GB ? (b / GB).toFixed(2) + ' GB' : (b / 1024 ** 2).to
 const DEFAULTS = {
   cameraId: '', eventQuality: 'max', dailyWidth: 320, dailyFps: 15, segmentMinutes: 3, preSeconds: 10,
   eventPartMinutes: 1, gThreshold: 2, storage: 'opfs', dailyQuotaGB: 2, eventQuotaGB: 4,
-  alertMode: 'voice', speedWarn: true,
+  alertMode: 'voice', speedWarn: true, aiMode: 'auto', aiBoxes: true,
 };
 const NUMERIC = ['dailyWidth', 'dailyFps', 'segmentMinutes', 'preSeconds', 'gThreshold', 'dailyQuotaGB', 'eventQuotaGB'];
 let S = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('dashcam.settings') || '{}') };
@@ -45,6 +46,10 @@ form.addEventListener('change', async e => {
   if (rec.running && ['cameraId', 'eventQuality', 'dailyWidth', 'dailyFps', 'segmentMinutes', 'preSeconds'].includes(el.name)) {
     showMsg('畫質相關的設定會在下次開始錄影時生效。');
   }
+  if (el.name === 'aiMode' && rec.running) {
+    if (S.aiMode === 'off') detector.stop(); else startDetector();
+  }
+  if (el.name === 'aiBoxes') clearBoxes();
   rec.settings = derived();
   refreshQuota();
 });
@@ -187,6 +192,7 @@ async function startRecording(fromClick = true) {
     await rec.openCamera(S);
     await rec.start(derived());
     await keepAwake();
+    startDetector();
     btn.textContent = '停止錄影'; btn.classList.add('on');
     $('#btnEvt').disabled = false;
     $('#hudRec').hidden = false;
@@ -197,6 +203,7 @@ async function startRecording(fromClick = true) {
   } finally { btn.disabled = false; }
 }
 async function stopRecording(auto = false) {
+  detector.stop(); clearBoxes();
   await rec.stop();
   rec.closeCamera();
   try { await wakeLock?.release(); } catch { /* 忽略 */ }
@@ -273,6 +280,7 @@ function onPosition(pos) {
   if (!cams.cams.length) return;
   const r = cams.check(pos);
   ahead = r.ahead;
+  detector.boost = !!ahead && ahead.distance < r.alertDist + 300;
   for (const a of r.alerts) {
     const lim = a.cam.limit ? `，速限 ${a.cam.limit}` : '';
     notify(S.alertMode, `前方 ${Math.round(a.distance / 50) * 50 || 50} 公尺${a.cam.section ? '區間' : ''}測速照相${lim}`);
@@ -298,6 +306,49 @@ async function loadCams(manual = false) {
 $('#btnUpdateCams').addEventListener('click', () => loadCams(true));
 $('#btnTestAlert').addEventListener('click', () => { unlockAudio(); notify(S.alertMode === 'off' ? 'beep' : S.alertMode, '前方 300 公尺測速照相，速限 60'); $('#voiceHint').textContent = '語音：' + voiceInfo(); });
 
+// ---------- AI 辨識 ----------
+const detector = new Detector();
+const aiCanvas = $('#aiCanvas'), aiG = aiCanvas.getContext('2d');
+async function startDetector() {
+  if (S.aiMode === 'off' || detector.running) return;
+  $('#aiInfo').textContent = '載入辨識模型中…';
+  try {
+    await detector.start(video);
+    $('#aiInfo').textContent = `使用 ${detector.summary()}`;
+  } catch (e) {
+    $('#aiInfo').textContent = '辨識無法啟動：' + e.message;
+    showMsg('AI 辨識無法啟動，錄影不受影響：' + e.message, true);
+  }
+}
+function clearBoxes() { aiG.clearRect(0, 0, aiCanvas.width, aiCanvas.height); $('#hudAI').hidden = true; }
+detector.addEventListener('result', e => {
+  const { dets } = e.detail;
+  const count = {};
+  for (const d of dets) count[LABELS[d.label]] = (count[LABELS[d.label]] || 0) + 1;
+  const hud = $('#hudAI');
+  hud.hidden = !dets.length;
+  hud.textContent = Object.entries(count).map(([k, v]) => v > 1 ? `${k}×${v}` : k).join(' · ');
+  if (!S.aiBoxes) return;
+  // 畫布尺寸只在改變時才重設（每次重設都會重新配置記憶體）
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const cw = Math.round(aiCanvas.clientWidth * dpr), ch = Math.round(aiCanvas.clientHeight * dpr);
+  if (aiCanvas.width !== cw || aiCanvas.height !== ch) { aiCanvas.width = cw; aiCanvas.height = ch; }
+  aiG.clearRect(0, 0, cw, ch);
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw) return;
+  const k = Math.min(cw / vw, ch / vh), ox = (cw - vw * k) / 2, oy = (ch - vh * k) / 2; // object-fit: contain
+  aiG.lineWidth = 2 * dpr; aiG.font = `${13 * dpr}px system-ui`; aiG.textBaseline = 'top';
+  for (const d of dets) {
+    const x = ox + d.box[0] * vw * k, y = oy + d.box[1] * vh * k, w = d.box[2] * vw * k, h = d.box[3] * vh * k;
+    aiG.strokeStyle = d.label === 'person' ? '#ffb020' : d.label === 'traffic light' ? '#3ecf8e' : '#4da3ff';
+    aiG.strokeRect(x, y, w, h);
+    const t = `${LABELS[d.label]} ${Math.round(d.score * 100)}%`;
+    aiG.fillStyle = 'rgba(0,0,0,.6)'; aiG.fillRect(x, y, aiG.measureText(t).width + 6 * dpr, 17 * dpr);
+    aiG.fillStyle = '#fff'; aiG.fillText(t, x + 3 * dpr, y + 2 * dpr);
+  }
+});
+detector.addEventListener('state', () => { if (detector.error) $('#aiInfo').textContent = '辨識錯誤：' + detector.error.message; });
+
 // ---------- 畫面更新 ----------
 setInterval(() => {
   $('#hudClock').textContent = clockText();
@@ -318,6 +369,7 @@ setInterval(() => {
     if (st.event) parts.push(`事故錄影 <b>${Math.round(st.event.seconds)} 秒</b>`);
     $('#hudInfo').textContent = st.event ? `事故 ${Math.round(st.event.seconds)}s` : `緩衝 ${st.buffered.toFixed(0)}s`;
   } else $('#hudInfo').textContent = '';
+  if (detector.running || detector.error) parts.push(`辨識 <b>${detector.summary()}</b>`);
   parts.push(`記錄區 <b>${store.backend === 'dir' ? '資料夾' : '內部'}</b>`);
   parts.push(`GPS <b>${gps ? `±${Math.round(gps.acc)}m` : '未定位'}</b>`);
   if (hasMotion) { parts.push(`加速度 <b>${lastG.toFixed(2)} g</b>（峰值 ${peakG.toFixed(2)}）`); }
@@ -332,5 +384,11 @@ $('#voiceHint').textContent = '';
 if (!('VideoEncoder' in window)) showMsg('這個瀏覽器不支援 WebCodecs，無法錄影。請更新瀏覽器。', true);
 openStore();
 loadCams();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW', e));
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW', e));
+  // Service Worker 會加上 COOP/COEP 標頭，讓頁面進入跨來源隔離，辨識才能用多執行緒。第一次安裝後重新載入一次。
+  navigator.serviceWorker.ready.then(() => {
+    if (!window.crossOriginIsolated && !sessionStorage.getItem('dashcam.coi')) { sessionStorage.setItem('dashcam.coi', '1'); if (!rec.running) location.reload(); }
+  });
+}
 navigator.storage?.persist?.().catch(() => {});
