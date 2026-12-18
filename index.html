@@ -39,6 +39,7 @@ th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:start;verti
 td.ok{color:var(--ok)}td.no{color:var(--no)}td.warn{color:var(--warn)}
 .scroll{overflow-x:auto}
 video{width:min(100%,360px);background:#000;border-radius:6px;display:block;margin:8px 0}
+video.float{position:fixed;right:12px;bottom:84px;width:140px;margin:0;z-index:20;box-shadow:0 4px 16px #0008}
 textarea{width:100%;min-height:160px;font:13px/1.4 ui-monospace,Menlo,Consolas,monospace;background:var(--pan);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:8px}
 #report{position:sticky;bottom:0;background:var(--bg);border-top:2px solid var(--red);padding:8px 16px;z-index:5}
 ul{margin:4px 0;padding-inline-start:20px}
@@ -49,7 +50,7 @@ ul{margin:4px 0;padding-inline-start:20px}
 <span class="tab">裝置能力檢測</span>
 <h1>這台裝置能當行車記錄器嗎？</h1>
 <p>依序按下面的按鈕，每一項會顯示結果。全部做完後按「複製精簡報告」，把內容貼回對話即可（完整 JSON 太長可能貼不完整，可改用「下載 JSON」上傳檔案）。</p>
-<p class="mut">鏡頭、加速度、GPS 會跳出授權視窗，請按允許。測試時請保持螢幕亮著、不要切到其他 App。</p>
+<p class="mut">鏡頭、加速度、GPS 會跳出授權視窗，請按允許。測試時請保持螢幕亮著、不要切到其他 App。手機請關閉「低耗電模式」、不要用無痕分頁，並在手機不發燙時測。</p>
 <div class="row">
  <input type="text" id="devname" placeholder="裝置名稱，例如 iPhone 15 Pro" aria-label="裝置名稱">
  <span class="mut" id="browser"></span>
@@ -76,13 +77,14 @@ ul{margin:4px 0;padding-inline-start:20px}
 
 <script>
 {
-const VERSION = '2026-12-18.2';
+const VERSION = '2026-12-18.3';
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const errStr = e => e ? `${e.name || 'Error'}: ${e.message || e}` : 'unknown';
 const withTimeout = (p, ms, label) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${label || '操作'}逾時 ${ms}ms`)), ms))]);
 
+let hiddenCount = 0; document.addEventListener('visibilitychange', () => { if (document.hidden) hiddenCount++; });
 const R = { tool: 'dashcam-device-check', version: VERSION, startedAt: new Date().toString(), deviceName: '', sections: {} };
 
 const SECTIONS = [
@@ -117,7 +119,8 @@ $('devname').addEventListener('input', refreshReport);
 async function run(id, fn, btn) {
  if (btn) btn.disabled = true;
  setSec(id, 'run', '執行中…');
- try { await fn(); }
+ const h0 = hiddenCount;
+ try { await fn(); if (hiddenCount > h0 && R.sections[id]) { R.sections[id].pageWasHidden = true; R.sections[id].summary += '（測試中曾離開頁面，結果可能偏低）'; setSec(id, 'warn', R.sections[id].summary); } }
  catch (e) { setSec(id, 'no', '失敗：' + errStr(e), { error: errStr(e) }); }
  finally { if (btn) btn.disabled = false; }
 }
@@ -157,13 +160,17 @@ async function testEnv() {
 /* ---------- 鏡頭 ---------- */
 const SIZES = [['320', 320, 240], ['720p', 1280, 720], ['1080p', 1920, 1080], ['4K', 3840, 2160]];
 const FPS = [15, 30, 60];
+const waitDims = async v => { for (let i = 0; i < 40 && !(v.videoWidth > 0); i++) await sleep(100); };
 const stopS = s => s?.getTracks().forEach(t => t.stop());
 const gum = c => navigator.mediaDevices.getUserMedia({ video: c, audio: false });
 
 async function measureFps(stream, ms, video) {
  const track = stream.getVideoTracks()[0];
+ video.classList.add('float');
  video.srcObject = stream;
  try { await withTimeout(video.play(), 4000, '播放'); } catch {}
+ await waitDims(video);
+ await sleep(400);
  if ('MediaStreamTrackProcessor' in window) {
   const clone = track.clone();
   const reader = new MediaStreamTrackProcessor({ track: clone }).readable.getReader();
@@ -256,7 +263,7 @@ async function testCamera() {
     const fpsRef = m.fps ?? st.frameRate;
     test.fpsOk = fpsRef != null ? fpsRef >= f * 0.85 : null;
    } catch (e) { test.error = errStr(e); }
-   stopS(s); video.srcObject = null;
+   stopS(s); video.srcObject = null; video.classList.remove('float');
    c.tests.push(test);
   }
  }
@@ -463,7 +470,7 @@ async function testStorage() {
  d.persistedBefore = navigator.storage.persisted ? await navigator.storage.persisted() : null;
  try { d.persistResult = navigator.storage.persist ? await navigator.storage.persist() : null; } catch (e) { d.persistError = errStr(e); }
  d.persistedAfter = navigator.storage.persisted ? await navigator.storage.persisted() : null;
- setSec('storage', 'ok', `可用配額約 ${d.quotaGB} GB · persist() ${d.persistResult === true ? '成功（不會被自動清除）' : d.persistResult === false ? '被拒絕（空間不足時可能被瀏覽器清除）' : '不支援'}`, d);
+ setSec('storage', d.quotaGB < 3 ? 'warn' : 'ok', `${d.quotaGB < 3 ? '配額偏小，可能是無痕模式或裝置空間不足 · ' : ''}可用配額約 ${d.quotaGB} GB · persist() ${d.persistResult === true ? '成功（不會被自動清除）' : d.persistResult === false ? '被拒絕（空間不足時可能被瀏覽器清除）' : '不支援'}`, d);
 }
 
 /* ---------- OPFS ---------- */
@@ -560,7 +567,8 @@ async function testAI() {
  const video = $('camVideo'); let stream = null; let input;
  try {
   stream = await gum({ facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } });
-  video.srcObject = stream; await video.play(); input = video;
+  video.classList.add('float'); video.srcObject = stream; await video.play(); await waitDims(video);
+  if (!video.videoWidth) throw new Error('鏡頭畫面尺寸為 0'); input = video;
  } catch {
   const c = document.createElement('canvas'); c.width = 640; c.height = 360; const g = c.getContext('2d');
   g.fillStyle = '#556'; g.fillRect(0, 0, 640, 360); g.fillStyle = '#ccc'; g.fillRect(200, 150, 240, 120); input = c;
@@ -573,7 +581,9 @@ async function testAI() {
    const ok = await tf.setBackend(b); await tf.ready();
    if (!ok) { d.backends[b] = { available: false }; continue; }
    const model = await cocoSsd.load({ base: 'lite_mobilenet_v2' });
+   if (input === video) { if (video.paused) await video.play().catch(() => {}); await waitDims(video); }
    const cv = document.createElement('canvas'); cv.width = input.videoWidth || input.width; cv.height = input.videoHeight || input.height;
+   if (!cv.width) throw new Error('輸入畫面尺寸為 0（影片可能被系統暫停）');
    const cg = cv.getContext('2d');
    const step = () => { cg.drawImage(input, 0, 0, cv.width, cv.height); return model.detect(cv); };
    for (let i = 0; i < 3; i++) await step();
@@ -584,7 +594,7 @@ async function testAI() {
    model.dispose();
   } catch (e) { d.backends[b] = { available: true, error: errStr(e) }; }
  }
- stopS(stream); video.srcObject = null;
+ stopS(stream); video.srcObject = null; video.classList.remove('float');
  const g = d.backends.webgpu, w = d.backends.webgl;
  const f = x => x?.fps ? `${x.fps} FPS` : (x?.available === false ? '不可用' : '失敗');
  setSec('ai', (g?.fps || w?.fps) ? 'ok' : 'no', `WebGPU ${f(g)} · WebGL ${f(w)}`, d);
