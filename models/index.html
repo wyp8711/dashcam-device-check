@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>行車記錄器辨識模型比較</title>
+<link rel="icon" href="data:,">
+<meta name="description" content="在手機與電腦上實測多種物件辨識模型與推論框架（ONNX Runtime Web、MediaPipe、TF.js）的速度，並模擬降頻辨識。">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#10191e);--ink:light-dark(#121212,#e9eef0);--mut:light-dark(#55606a,#9fb0b8);--pan:light-dark(#e3ecf0,#18262d);--red:#e3120b;--sl:light-dark(#2e6f8e,#7fb6d1);--ok:light-dark(#11703a,#5fd18f);--no:light-dark(#b3261e,#ff8a80);--warn:light-dark(#8a5a00,#f2c05c);--line:light-dark(#cfd9de,#2b3c44)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;overflow-x:clip}
+header{background:var(--pan);padding:0 16px 20px;border-bottom:1px solid var(--line)}
+.wrap{max-width:1040px;margin:0 auto}
+.tab{display:inline-block;background:var(--red);color:#fff;font-weight:700;padding:6px 12px;font-size:14px}
+h1{font-size:clamp(26px,5vw,40px);line-height:1.15;margin:16px 0 8px;font-weight:700}
+h2{font-size:20px;margin:0 0 4px}
+p{margin:6px 0}
+a{color:var(--sl)}
+.mut{color:var(--mut);font-size:14px}
+button,input,select{font:inherit;font-size:16px}
+button{min-height:44px;padding:8px 16px;border:0;border-radius:6px;background:var(--sl);color:#fff;font-weight:600;cursor:pointer}
+button.alt{background:transparent;color:var(--ink);border:1px solid var(--line)}
+button.pri{background:var(--red)}
+button:disabled{opacity:.5;cursor:default}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--red);outline-offset:2px}
+input[type=text],select{min-height:44px;padding:8px 12px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
+input[type=text]{width:min(100%,320px)}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+label.chk{display:flex;gap:8px;align-items:flex-start;min-height:36px;padding:4px 0}
+label.chk input{margin-top:5px;width:18px;height:18px;flex:none}
+main{padding:8px 16px 48px}
+section{padding:20px 0;border-bottom:1px solid var(--line)}
+.sum{font-weight:600}
+.sum.ok{color:var(--ok)}.sum.no{color:var(--no)}.sum.run{color:var(--sl)}.sum.warn{color:var(--warn)}
+pre{overflow-x:auto;background:var(--pan);padding:12px;border-radius:6px;font-size:13px;max-height:420px}
+details summary{cursor:pointer;color:var(--mut);font-size:14px;min-height:32px}
+table{border-collapse:collapse;width:100%;font-size:14px;margin:8px 0}
+th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:start;vertical-align:top}
+td.num,th.num{text-align:end;font-variant-numeric:tabular-nums}
+td.ok{color:var(--ok)}td.no{color:var(--no)}td.warn{color:var(--warn)}
+.scroll{overflow-x:auto}
+.cands{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:0 16px}
+.tag{display:inline-block;font-size:12px;padding:0 6px;border-radius:4px;border:1px solid var(--line);color:var(--mut);margin-inline-start:4px}
+.tag.agpl{border-color:var(--warn);color:var(--warn)}
+#stage{position:relative;width:min(100%,480px);margin:8px 0}
+#stage canvas{width:100%;display:block;background:#000;border-radius:6px}
+#report{position:sticky;bottom:0;background:var(--bg);border-top:2px solid var(--red);padding:8px 16px;z-index:5}
+textarea{width:100%;min-height:160px;font:13px/1.4 ui-monospace,Menlo,Consolas,monospace;background:var(--pan);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:8px}
+ul{margin:4px 0;padding-inline-start:20px}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+<span class="tab">辨識模型比較</span>
+<h1>哪個辨識模型在這台裝置跑得動？</h1>
+<p>這頁會把多種物件辨識模型與推論框架放在同一個畫面上輪流跑，量出每秒可辨識幾張。做完按「複製精簡報告」，把內容貼回對話。</p>
+<p class="mut">第一次使用會下載框架與模型（全部約 150MB，只下載有勾選的項目），之後會留在快取，可離線重測。建議連 Wi‑Fi、手機不發燙、關閉低耗電模式、不要用無痕分頁，測試時保持螢幕亮著。<a href="../">回到裝置能力檢測</a></p>
+<div class="row">
+ <input type="text" id="devname" placeholder="裝置名稱，例如 Solana Seeker" aria-label="裝置名稱">
+ <span class="mut" id="envline"></span>
+</div>
+</div></header>
+
+<main><div class="wrap">
+<section>
+ <h2>1. 選擇輸入畫面與測試項目</h2>
+ <div class="row">
+  <label for="src">輸入：</label>
+  <select id="src"><option value="camera">後鏡頭（1280×720）</option><option value="image">固定測試圖（三台結果可直接比較）</option></select>
+ </div>
+ <div id="stage"><canvas id="view" width="640" height="360"></canvas></div>
+ <p class="mut" id="stageNote">畫面上的框是最後一次辨識結果。</p>
+ <div class="row">
+  <button class="alt" id="selQuick">勾選建議組合</button>
+  <button class="alt" id="selAll">全選</button>
+  <button class="alt" id="selNone">全不選</button>
+ </div>
+ <div class="cands" id="cands"></div>
+</section>
+
+<section>
+ <h2>2. 速度實測</h2>
+ <p class="mut">每個項目先暖機 2 張，再連續辨識最多 12 張或 10 秒，取平均。「總時間」含擷取畫面、縮放與後處理；「推論」只算模型本身。</p>
+ <div class="row"><button class="pri" id="runBench">開始實測</button><button class="alt" id="stopBench" disabled>停止</button></div>
+ <p class="sum" id="sumBench">尚未執行</p>
+ <div class="scroll" id="outBench"></div>
+</section>
+
+<section>
+ <h2>3. 降頻辨識模擬</h2>
+ <p class="mut">用選定的項目，分別以每秒 1、2、5、10 次和「全速」辨識各 5 秒，同時量測預覽畫面的流暢度（畫面更新率與最長卡頓），看降頻能省多少負擔。</p>
+ <div class="row"><label for="rateCand">項目：</label><select id="rateCand"></select><button id="runRate">開始模擬</button></div>
+ <p class="sum" id="sumRate">尚未執行</p>
+ <div class="scroll" id="outRate"></div>
+</section>
+
+<section>
+ <h2>環境資訊</h2>
+ <pre id="envRaw"></pre>
+ <div class="row"><button class="alt" id="clearCache">清除模型快取</button><span class="mut" id="cacheMsg"></span></div>
+</section>
+
+<section>
+ <h2>授權與來源</h2>
+ <ul class="mut">
+  <li>YOLO26n、YOLO11n：Ultralytics，AGPL‑3.0（商用閉源需另購 Enterprise License）。本頁 ONNX 檔由官方 .pt 匯出。</li>
+  <li>YOLOX‑Nano：Megvii，Apache‑2.0。</li>
+  <li>EfficientDet‑Lite0：Google MediaPipe 官方模型；MediaPipe Tasks 為 Apache‑2.0。</li>
+  <li>COCO‑SSD：TensorFlow.js models，Apache‑2.0。</li>
+  <li>ONNX Runtime Web：MIT。TensorFlow.js：Apache‑2.0。</li>
+  <li>測試圖 bus.jpg 取自 Ultralytics 專案的範例圖。</li>
+ </ul>
+</section>
+</div></main>
+
+<div id="report"><div class="wrap row">
+ <button class="pri" id="copyText">複製精簡報告</button>
+ <button class="alt" id="copyJson">複製完整 JSON</button>
+ <span class="mut" id="copyMsg" role="status"></span>
+</div></div>
+<div class="wrap" style="padding:0 16px 24px"><details><summary>手動複製（若複製按鈕無效）</summary><textarea id="rawOut" readonly></textarea></details></div>
+
+<script type="module">
+const VERSION = '2026-12-18.m1';
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const errStr = e => e ? `${e.name || 'Error'}: ${e.message || e}` : 'unknown';
+const withTimeout = (p, ms, label) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${label || '操作'}逾時 ${ms / 1000}s`)), ms))]);
+const BASE = new URL('./', location.href).href;
+
+/* ---------- 跨來源隔離（WASM 多執行緒需要） ---------- */
+if ('serviceWorker' in navigator && !window.crossOriginIsolated && !sessionStorage.getItem('coiTried')) {
+ sessionStorage.setItem('coiTried', '1');
+ try {
+  await navigator.serviceWorker.register('./sw.js', { scope: './' });
+  await withTimeout(navigator.serviceWorker.ready, 8000, 'SW');
+  location.reload();
+  await new Promise(() => {});
+ } catch (e) { console.warn('SW 註冊失敗', e); }
+} else if ('serviceWorker' in navigator) {
+ navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {});
+}
+
+const COCO = ['person','bicycle','car','motorcycle','airplane','bus','train','truck','boat','traffic light','fire hydrant','stop sign','parking meter','bench','bird','cat','dog','horse','sheep','cow','elephant','bear','zebra','giraffe','backpack','umbrella','handbag','tie','suitcase','frisbee','skis','snowboard','sports ball','kite','baseball bat','baseball glove','skateboard','surfboard','tennis racket','bottle','wine glass','cup','fork','knife','spoon','bowl','banana','apple','sandwich','orange','broccoli','carrot','hot dog','pizza','donut','cake','chair','couch','potted plant','bed','dining table','toilet','tv','laptop','mouse','remote','keyboard','cell phone','microwave','oven','toaster','sink','refrigerator','book','clock','vase','scissors','teddy bear','hair drier','toothbrush'];
+
+/* ---------- 環境 ---------- */
+const THREADS = window.crossOriginIsolated ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)) : 1;
+let gpuInfo = null;
+try { const a = await navigator.gpu?.requestAdapter(); if (a) gpuInfo = { vendor: a.info?.vendor, architecture: a.info?.architecture, description: a.info?.description, f16: a.features.has('shader-f16') }; } catch {}
+const ENV = { version: VERSION, ua: navigator.userAgent, cores: navigator.hardwareConcurrency, crossOriginIsolated: window.crossOriginIsolated, wasmThreads: THREADS, webgpu: !!navigator.gpu, gpu: gpuInfo, swControlled: !!navigator.serviceWorker?.controller };
+$('envRaw').textContent = JSON.stringify(ENV, null, 2);
+$('envline').textContent = `WASM 執行緒 ${THREADS}${window.crossOriginIsolated ? '' : '（未隔離，只能單執行緒）'} · WebGPU ${navigator.gpu ? (gpuInfo ? '可用' : '無介面卡') : '不支援'}`;
+
+/* ---------- 候選組合 ---------- */
+// map：COCO val2017 mAP50-95（官方數字，輸入解析度不同時會較低）
+const C = [
+ { id: 'yolo26n-320-webgpu', fw: 'ort', ep: 'webgpu', file: 'yolo26n_320.onnx', S: 320, kind: 'e2e', name: 'YOLO26n 320', lic: 'AGPL', map: '40.9@640', q: true },
+ { id: 'yolo26n-320-wasm', fw: 'ort', ep: 'wasm', file: 'yolo26n_320.onnx', S: 320, kind: 'e2e', name: 'YOLO26n 320', lic: 'AGPL', map: '40.9@640', q: true },
+ { id: 'yolo26n-320-int8-wasm', fw: 'ort', ep: 'wasm', file: 'yolo26n_320_int8.onnx', S: 320, kind: 'e2e', name: 'YOLO26n 320 int8', lic: 'AGPL', map: '—', q: true },
+ { id: 'yolo26n-320-fp16-webgpu', fw: 'ort', ep: 'webgpu', file: 'yolo26n_320_fp16.onnx', S: 320, kind: 'e2e', name: 'YOLO26n 320 fp16', lic: 'AGPL', map: '—', q: false },
+ { id: 'yolo26n-480-webgpu', fw: 'ort', ep: 'webgpu', file: 'yolo26n_480.onnx', S: 480, kind: 'e2e', name: 'YOLO26n 480', lic: 'AGPL', map: '40.9@640', q: false },
+ { id: 'yolo26n-640-webgpu', fw: 'ort', ep: 'webgpu', file: 'yolo26n_640.onnx', S: 640, kind: 'e2e', name: 'YOLO26n 640', lic: 'AGPL', map: '40.9', q: true },
+ { id: 'yolo26n-640-wasm', fw: 'ort', ep: 'wasm', file: 'yolo26n_640.onnx', S: 640, kind: 'e2e', name: 'YOLO26n 640', lic: 'AGPL', map: '40.9', q: false },
+ { id: 'yolo11n-320-webgpu', fw: 'ort', ep: 'webgpu', file: 'yolo11n_320.onnx', S: 320, kind: 'v8', name: 'YOLO11n 320', lic: 'AGPL', map: '39.5@640', q: false },
+ { id: 'yolo11n-320-wasm', fw: 'ort', ep: 'wasm', file: 'yolo11n_320.onnx', S: 320, kind: 'v8', name: 'YOLO11n 320', lic: 'AGPL', map: '39.5@640', q: false },
+ { id: 'yolox-nano-416-webgpu', fw: 'ort', ep: 'webgpu', file: 'yolox_nano.onnx', S: 416, kind: 'yolox', name: 'YOLOX-Nano 416', lic: 'Apache', map: '25.8', q: true },
+ { id: 'yolox-nano-416-wasm', fw: 'ort', ep: 'wasm', file: 'yolox_nano.onnx', S: 416, kind: 'yolox', name: 'YOLOX-Nano 416', lic: 'Apache', map: '25.8', q: true },
+ { id: 'effdet0-gpu', fw: 'mp', delegate: 'GPU', file: 'effdet0_fp16.tflite', S: 320, name: 'EfficientDet-Lite0 fp16', lic: 'Apache', map: '25.7', q: true },
+ { id: 'effdet0-int8-cpu', fw: 'mp', delegate: 'CPU', file: 'effdet0_int8.tflite', S: 320, name: 'EfficientDet-Lite0 int8', lic: 'Apache', map: '25.7', q: true },
+ { id: 'cocossd-webgl', fw: 'tfjs', be: 'webgl', S: 300, name: 'COCO-SSD lite（目前基準）', lic: 'Apache', map: '約 22', q: true },
+ { id: 'cocossd-wasm', fw: 'tfjs', be: 'wasm', S: 300, name: 'COCO-SSD lite（目前基準）', lic: 'Apache', map: '約 22', q: false },
+];
+const fwLabel = c => c.fw === 'ort' ? `ONNX Runtime Web · ${c.ep === 'webgpu' ? 'WebGPU' : 'WASM'}` : c.fw === 'mp' ? `MediaPipe · ${c.delegate}` : `TF.js · ${c.be.toUpperCase()}`;
+$('cands').innerHTML = C.map(c => `<label class="chk"><input type="checkbox" value="${c.id}" ${c.q ? 'checked' : ''}><span><b>${esc(c.name)}</b><span class="tag ${c.lic === 'AGPL' ? 'agpl' : ''}">${c.lic}</span><br><span class="mut">${fwLabel(c)} · 輸入 ${c.S} · mAP ${c.map}</span></span></label>`).join('');
+const setChecks = f => document.querySelectorAll('#cands input').forEach(i => i.checked = f(C.find(c => c.id === i.value)));
+$('selQuick').onclick = () => setChecks(c => c.q);
+$('selAll').onclick = () => setChecks(() => true);
+$('selNone').onclick = () => setChecks(() => false);
+$('rateCand').innerHTML = C.map(c => `<option value="${c.id}">${esc(c.name)} · ${fwLabel(c)}</option>`).join('');
+
+/* ---------- 輸入畫面 ---------- */
+const view = $('view'), vg = view.getContext('2d');
+const frame = document.createElement('canvas'), fg = frame.getContext('2d', { willReadFrequently: true });
+let video = null, stream = null, testImg = null, srcInfo = '';
+async function openSource() {
+ closeSource();
+ if ($('src').value === 'camera') {
+  try {
+   stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+   video = document.createElement('video'); video.playsInline = true; video.muted = true; video.srcObject = stream; await video.play();
+   for (let i = 0; i < 40 && !video.videoWidth; i++) await sleep(50);
+   if (!video.videoWidth) throw new Error('鏡頭畫面尺寸為 0');
+   frame.width = video.videoWidth; frame.height = video.videoHeight; srcInfo = `camera ${frame.width}x${frame.height}`; return;
+  } catch (e) { closeSource(); $('stageNote').textContent = '無法開啟鏡頭，改用測試圖：' + errStr(e); $('src').value = 'image'; }
+ }
+ if (!testImg) { testImg = new Image(); testImg.src = './weights/test-bus.jpg'; await testImg.decode(); }
+ frame.width = testImg.naturalWidth; frame.height = testImg.naturalHeight; srcInfo = `image bus.jpg ${frame.width}x${frame.height}`;
+}
+function closeSource() { stream?.getTracks().forEach(t => t.stop()); stream = null; video = null; }
+function grab() { if (video) { if (video.paused) video.play().catch(() => {}); fg.drawImage(video, 0, 0, frame.width, frame.height); } else fg.drawImage(testImg, 0, 0); }
+function paint(dets) {
+ view.width = 640; view.height = Math.round(640 * frame.height / frame.width);
+ vg.drawImage(frame, 0, 0, view.width, view.height);
+ const k = view.width / frame.width; vg.lineWidth = 2; vg.font = '14px system-ui'; vg.textBaseline = 'top';
+ for (const d of dets || []) {
+  const [x, y, w, h] = d.box.map(v => v * k);
+  vg.strokeStyle = '#ffcc00'; vg.strokeRect(x, y, w, h);
+  const t = `${d.label} ${(d.score * 100) | 0}%`; vg.fillStyle = '#000a'; vg.fillRect(x, y, vg.measureText(t).width + 6, 18); vg.fillStyle = '#fff'; vg.fillText(t, x + 3, y + 2);
+ }
+}
+
+/* ---------- 前處理與後處理 ---------- */
+const lb = document.createElement('canvas'), lg = lb.getContext('2d', { willReadFrequently: true });
+function letterbox(S, mode) {
+ lb.width = lb.height = S;
+ const r = Math.min(S / frame.width, S / frame.height), w = Math.round(frame.width * r), h = Math.round(frame.height * r);
+ const px = Math.floor((S - w) / 2), py = Math.floor((S - h) / 2);
+ lg.fillStyle = 'rgb(114,114,114)'; lg.fillRect(0, 0, S, S); lg.drawImage(frame, px, py, w, h);
+ const d = lg.getImageData(0, 0, S, S).data, n = S * S, out = new Float32Array(3 * n);
+ if (mode === 'yolox') { for (let i = 0; i < n; i++) { out[i] = d[i * 4 + 2]; out[i + n] = d[i * 4 + 1]; out[i + 2 * n] = d[i * 4]; } }
+ else { const s = 1 / 255; for (let i = 0; i < n; i++) { out[i] = d[i * 4] * s; out[i + n] = d[i * 4 + 1] * s; out[i + 2 * n] = d[i * 4 + 2] * s; } }
+ return { data: out, r, px, py };
+}
+const TH = 0.35;
+function iou(a, b) { const x1 = Math.max(a[0], b[0]), y1 = Math.max(a[1], b[1]), x2 = Math.min(a[0] + a[2], b[0] + b[2]), y2 = Math.min(a[1] + a[3], b[1] + b[3]); const i = Math.max(0, x2 - x1) * Math.max(0, y2 - y1); return i / (a[2] * a[3] + b[2] * b[3] - i + 1e-6); }
+function nms(c) { c.sort((a, b) => b.score - a.score); const k = []; for (const d of c) if (!k.some(e => e.cls === d.cls && iou(e.box, d.box) > 0.45)) { k.push(d); if (k.length >= 100) break; } return k; }
+const unbox = (L, x1, y1, x2, y2) => [(x1 - L.px) / L.r, (y1 - L.py) / L.r, (x2 - x1) / L.r, (y2 - y1) / L.r];
+function post(kind, out, dims, L, S) {
+ const res = [];
+ if (kind === 'e2e') { // [1,100,6] x1,y1,x2,y2,score,cls
+  for (let i = 0; i < dims[1]; i++) { const o = i * 6, s = out[o + 4]; if (s < TH) continue; res.push({ cls: out[o + 5] | 0, score: s, box: unbox(L, out[o], out[o + 1], out[o + 2], out[o + 3]) }); }
+  return res;
+ }
+ if (kind === 'v8') { // [1,84,N] cx,cy,w,h + 80 類
+  const N = dims[2];
+  for (let i = 0; i < N; i++) { let b = 0, bc = 0; for (let c = 0; c < 80; c++) { const v = out[(4 + c) * N + i]; if (v > b) { b = v; bc = c; } } if (b < TH) continue; const cx = out[i], cy = out[N + i], w = out[2 * N + i], h = out[3 * N + i]; res.push({ cls: bc, score: b, box: unbox(L, cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2) }); }
+  return nms(res);
+ }
+ if (kind === 'yolox') { // [1,N,85] 未解碼，需依 stride 8/16/32 還原
+  let i = 0;
+  for (const st of [8, 16, 32]) { const g = S / st; for (let gy = 0; gy < g; gy++) for (let gx = 0; gx < g; gx++, i++) { const o = i * 85, obj = out[o + 4]; if (obj < TH) continue; let b = 0, bc = 0; for (let c = 0; c < 80; c++) { const v = out[o + 5 + c]; if (v > b) { b = v; bc = c; } } const s = obj * b; if (s < TH) continue; const cx = (out[o] + gx) * st, cy = (out[o + 1] + gy) * st, w = Math.exp(out[o + 2]) * st, h = Math.exp(out[o + 3]) * st; res.push({ cls: bc, score: s, box: unbox(L, cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2) }); } }
+  return nms(res);
+ }
+}
+
+/* ---------- 載入各框架 ---------- */
+const ortMods = {};
+async function getOrt(ep) {
+ const key = ep === 'webgpu' ? 'webgpu' : 'wasm';
+ if (!ortMods[key]) {
+  const m = await import(key === 'webgpu' ? './vendor/ort/ort.webgpu.min.mjs' : './vendor/ort/ort.wasm.min.mjs');
+  const ort = m.default?.InferenceSession ? m.default : m;
+  ort.env.wasm.wasmPaths = BASE + 'vendor/ort/'; ort.env.wasm.numThreads = THREADS; ort.env.logLevel = 'error';
+  ortMods[key] = ort;
+ }
+ return ortMods[key];
+}
+let mpMod = null, mpFiles = null;
+const loadScript = src => new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('無法載入 ' + src)); document.head.appendChild(s); });
+async function getTf() {
+ if (!window.tf) await loadScript('./vendor/tfjs/tf.min.js');
+ if (!tf.engine().registryFactory.wasm) { await loadScript('./vendor/tfjs/tf-backend-wasm.min.js'); tf.wasm.setWasmPaths(BASE + 'vendor/tfjs/'); }
+ if (!window.cocoSsd) await loadScript('./vendor/tfjs/coco-ssd.min.js');
+ return window.tf;
+}
+
+// 每個 runner：{ run(): Promise<{dets, inferMs}>, dispose() }
+async function makeRunner(c) {
+ if (c.fw === 'ort') {
+  if (c.ep === 'webgpu' && !navigator.gpu) throw new Error('此瀏覽器不支援 WebGPU');
+  const ort = await getOrt(c.ep);
+  const sess = await ort.InferenceSession.create(BASE + 'weights/' + c.file, { executionProviders: [c.ep], graphOptimizationLevel: 'all' });
+  const inName = sess.inputNames[0];
+  return {
+   async run() {
+    const L = letterbox(c.S, c.kind);
+    const t = performance.now();
+    const out = await sess.run({ [inName]: new ort.Tensor('float32', L.data, [1, 3, c.S, c.S]) });
+    const inferMs = performance.now() - t;
+    const o = out[sess.outputNames[0]];
+    const dets = post(c.kind, o.data, o.dims, L, c.S);
+    for (const k in out) out[k].dispose?.();
+    return { dets: dets.map(d => ({ ...d, label: COCO[d.cls] })), inferMs };
+   },
+   dispose() { sess.release?.(); },
+  };
+ }
+ if (c.fw === 'mp') {
+  if (!mpMod) { mpMod = await import('./vendor/mediapipe/vision_bundle.mjs'); mpFiles = await mpMod.FilesetResolver.forVisionTasks(BASE + 'vendor/mediapipe/wasm'); }
+  const det = await mpMod.ObjectDetector.createFromOptions(mpFiles, { baseOptions: { modelAssetPath: BASE + 'weights/' + c.file, delegate: c.delegate }, runningMode: 'VIDEO', scoreThreshold: TH, maxResults: 50 });
+  let ts = 0;
+  return {
+   async run() {
+    const t = performance.now();
+    ts = Math.max(ts + 1, Math.round(t));
+    const r = det.detectForVideo(frame, ts);
+    const inferMs = performance.now() - t;
+    return { dets: r.detections.map(d => ({ label: d.categories[0]?.categoryName, score: d.categories[0]?.score ?? 0, box: [d.boundingBox.originX, d.boundingBox.originY, d.boundingBox.width, d.boundingBox.height] })), inferMs };
+   },
+   dispose() { det.close(); },
+  };
+ }
+ if (c.fw === 'tfjs') {
+  const tf = await getTf();
+  if (!tf.engine().registryFactory[c.be]) throw new Error('TF.js 沒有 ' + c.be + ' 後端');
+  if (!(await tf.setBackend(c.be))) throw new Error('無法啟用 ' + c.be);
+  await tf.ready();
+  const model = await cocoSsd.load({ base: 'lite_mobilenet_v2', modelUrl: BASE + 'weights/coco-ssd-lite/model.json' });
+  return {
+   async run() {
+    const t = performance.now();
+    const r = await model.detect(frame, 50, TH);
+    const inferMs = performance.now() - t;
+    return { dets: r.map(d => ({ label: d.class, score: d.score, box: d.bbox })), inferMs };
+   },
+   dispose() { model.dispose(); },
+  };
+ }
+}
+
+/* ---------- 速度實測 ---------- */
+const R = { tool: 'dashcam-model-bench', version: VERSION, startedAt: new Date().toString(), deviceName: '', env: ENV, input: '', bench: {}, rate: null };
+let stopFlag = false;
+const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
+const summarizeDets = dets => { const m = {}; for (const d of dets) m[d.label] = (m[d.label] || 0) + 1; return Object.entries(m).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}×${v}`).join(' '); };
+async function bench(c) {
+ const r = { name: c.name, fw: fwLabel(c), S: c.S };
+ const t0 = performance.now();
+ let runner;
+ try { runner = await withTimeout(makeRunner(c), 120000, '載入'); r.loadS = +((performance.now() - t0) / 1000).toFixed(1); }
+ catch (e) { r.error = errStr(e); return r; }
+ try {
+  for (let i = 0; i < 2; i++) { grab(); await withTimeout(runner.run(), 60000, '暖機'); }
+  const tot = [], inf = []; let last = [];
+  const start = performance.now();
+  while (tot.length < 12 && (tot.length < 3 || performance.now() - start < 10000) && !stopFlag) {
+   const t = performance.now(); grab();
+   const o = await withTimeout(runner.run(), 60000, '辨識');
+   tot.push(performance.now() - t); inf.push(o.inferMs); last = o.dets;
+  }
+  const avg = a => a.reduce((x, y) => x + y, 0) / a.length;
+  Object.assign(r, { n: tot.length, avgMs: +avg(tot).toFixed(1), p90Ms: +pct(tot, 0.9).toFixed(1), inferMs: +avg(inf).toFixed(1), fps: +(1000 / avg(tot)).toFixed(1), dets: summarizeDets(last) });
+  paint(last);
+ } catch (e) { r.error = errStr(e); }
+ try { runner.dispose(); } catch {}
+ return r;
+}
+function renderBench() {
+ const rows = Object.entries(R.bench);
+ const cls = f => f >= 10 ? 'ok' : f >= 4 ? 'warn' : 'no';
+ $('outBench').innerHTML = `<table><thead><tr><th>項目</th><th>框架</th><th class="num">FPS</th><th class="num">總時間 ms</th><th class="num">推論 ms</th><th class="num">p90 ms</th><th class="num">載入 s</th><th>最後一張偵測到</th></tr></thead><tbody>${rows.map(([id, r]) => r.error ? `<tr><td>${esc(r.name)}</td><td>${esc(r.fw)}</td><td colspan="6" class="no">${esc(r.error)}</td></tr>` : r.running ? `<tr><td>${esc(r.name)}</td><td>${esc(r.fw)}</td><td colspan="6">測試中…</td></tr>` : `<tr><td>${esc(r.name)}</td><td>${esc(r.fw)}</td><td class="num ${cls(r.fps)}">${r.fps}</td><td class="num">${r.avgMs}</td><td class="num">${r.inferMs}</td><td class="num">${r.p90Ms}</td><td class="num">${r.loadS}</td><td>${esc(r.dets || '（無）')}</td></tr>`).join('')}</tbody></table>`;
+}
+$('runBench').onclick = async () => {
+ const ids = [...document.querySelectorAll('#cands input:checked')].map(i => i.value);
+ if (!ids.length) { $('sumBench').textContent = '請至少勾選一項'; return; }
+ $('runBench').disabled = true; $('stopBench').disabled = false; stopFlag = false;
+ $('sumBench').className = 'sum run'; $('sumBench').textContent = '開啟輸入畫面…';
+ await openSource(); R.input = srcInfo; paint([]);
+ for (const id of ids) {
+  if (stopFlag) break;
+  const c = C.find(x => x.id === id);
+  $('sumBench').textContent = `測試 ${c.name}（${fwLabel(c)}），第一次會下載模型…`;
+  R.bench[id] = { name: c.name, fw: fwLabel(c), running: true }; renderBench();
+  R.bench[id] = await bench(c); renderBench();
+  await sleep(300);
+ }
+ closeSource();
+ const ok = Object.entries(R.bench).filter(([, r]) => r.fps).sort((a, b) => b[1].fps - a[1].fps);
+ $('sumBench').className = ok.length ? 'sum ok' : 'sum no';
+ $('sumBench').textContent = ok.length ? `最快：${ok[0][1].name}（${ok[0][1].fw}）${ok[0][1].fps} FPS` : '全部失敗';
+ if (ok.length) $('rateCand').value = ok[0][0];
+ $('runBench').disabled = false; $('stopBench').disabled = true;
+};
+$('stopBench').onclick = () => { stopFlag = true; };
+
+/* ---------- 降頻模擬 ---------- */
+$('runRate').onclick = async () => {
+ const c = C.find(x => x.id === $('rateCand').value);
+ $('runRate').disabled = true; $('sumRate').className = 'sum run'; $('sumRate').textContent = `載入 ${c.name}…`;
+ const d = { id: c.id, name: c.name, fw: fwLabel(c), rows: [] };
+ let runner;
+ try {
+  await openSource(); runner = await withTimeout(makeRunner(c), 120000, '載入');
+  grab(); await runner.run();
+  for (const hz of [1, 2, 5, 10, 0]) {
+   $('sumRate').textContent = `模擬 ${hz ? '每秒 ' + hz + ' 次' : '全速'}…`;
+   let frames = 0, maxGap = 0, lastF = performance.now(), running = true, dets = [];
+   const raf = () => { const n = performance.now(); maxGap = Math.max(maxGap, n - lastF); lastF = n; frames++; grab(); paint(dets); if (running) requestAnimationFrame(raf); };
+   requestAnimationFrame(raf);
+   const t0 = performance.now(); let runs = 0, busy = 0, next = t0;
+   while (performance.now() - t0 < 5000) {
+    const now = performance.now();
+    if (hz && now < next) { await sleep(Math.min(20, next - now)); continue; }
+    const t = performance.now(); const o = await runner.run(); busy += performance.now() - t; runs++; dets = o.dets;
+    next = t + (hz ? 1000 / hz : 0);
+    if (!hz) await sleep(0);
+   }
+   running = false; const el = (performance.now() - t0) / 1000;
+   d.rows.push({ target: hz || '全速', achievedHz: +(runs / el).toFixed(1), avgMs: +(busy / runs).toFixed(1), busyPct: Math.round(busy / el / 10), previewFps: +(frames / el).toFixed(1), maxGapMs: Math.round(maxGap) });
+   $('outRate').innerHTML = rateTable(d); await sleep(500);
+  }
+  $('sumRate').className = 'sum ok'; $('sumRate').textContent = `完成：${c.name}（${fwLabel(c)}）`;
+ } catch (e) { d.error = errStr(e); $('sumRate').className = 'sum no'; $('sumRate').textContent = '失敗：' + d.error; }
+ try { runner?.dispose(); } catch {}
+ closeSource(); R.rate = d; $('runRate').disabled = false;
+};
+const rateTable = d => `<table><thead><tr><th>目標頻率</th><th class="num">實際 次/秒</th><th class="num">每次 ms</th><th class="num">辨識佔用時間</th><th class="num">預覽 FPS</th><th class="num">最長卡頓 ms</th></tr></thead><tbody>${d.rows.map(r => `<tr><td>${r.target === '全速' ? '全速' : '每秒 ' + r.target + ' 次'}</td><td class="num">${r.achievedHz}</td><td class="num">${r.avgMs}</td><td class="num">${r.busyPct}%</td><td class="num">${r.previewFps}</td><td class="num">${r.maxGapMs}</td></tr>`).join('')}</tbody></table>`;
+
+/* ---------- 報告 ---------- */
+function textSummary() {
+ R.deviceName = $('devname').value.trim();
+ const L = [`裝置：${R.deviceName || '(未填)'}`, `UA：${navigator.userAgent}`, `模型比較頁版本：${VERSION}`, `輸入：${R.input || '未執行'} · WASM 執行緒 ${THREADS} · 隔離 ${window.crossOriginIsolated ? '是' : '否'} · GPU ${gpuInfo ? [gpuInfo.vendor, gpuInfo.architecture].filter(Boolean).join(' ') + (gpuInfo.f16 ? ' f16' : '') : '無'}`];
+ for (const [id, r] of Object.entries(R.bench)) L.push(r.error ? `${id}: 失敗 ${r.error}` : `${id}: ${r.fps} FPS（總 ${r.avgMs} / 推論 ${r.inferMs} / p90 ${r.p90Ms} ms，載入 ${r.loadS}s，n=${r.n}）${r.dets ? ' ' + r.dets : ''}`);
+ if (R.rate) { L.push(`降頻 ${R.rate.id}${R.rate.error ? ' 失敗 ' + R.rate.error : ''}`); for (const r of R.rate.rows) L.push(`  ${r.target}: 實際 ${r.achievedHz}/s，${r.avgMs}ms，佔用 ${r.busyPct}%，預覽 ${r.previewFps}fps，最長卡頓 ${r.maxGapMs}ms`); }
+ return L.join('\n');
+}
+async function copy(text) {
+ try { await navigator.clipboard.writeText(text); $('copyMsg').textContent = '已複製'; }
+ catch { const ta = $('rawOut'); ta.value = text; ta.closest('details').open = true; ta.select(); try { document.execCommand('copy'); $('copyMsg').textContent = '已複製'; } catch { $('copyMsg').textContent = '請從下方文字框手動複製'; } }
+ setTimeout(() => $('copyMsg').textContent = '', 3000);
+}
+$('copyText').onclick = () => copy(textSummary());
+$('copyJson').onclick = () => { R.deviceName = $('devname').value.trim(); copy(JSON.stringify(R, null, 2)); };
+$('clearCache').onclick = async () => { const k = await caches.keys(); for (const x of k) if (x.startsWith('model-bench-')) await caches.delete(x); $('cacheMsg').textContent = '已清除'; };
+$('src').onchange = async () => { await openSource(); grab(); paint([]); closeSource(); };
+window.__bench = { R, C, textSummary };
+</script>
+</body>
+</html>
