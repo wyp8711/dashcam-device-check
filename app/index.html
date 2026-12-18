@@ -27,6 +27,8 @@ video{width:100%;height:100%;object-fit:contain;display:block}
 .speed small{font-size:14px;font-weight:400}
 .cam{background:var(--amber);color:#111;font-weight:700;border-radius:8px;padding:6px 10px;font-size:18px}
 .cam.over{background:var(--red);color:#fff}
+#aiCanvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.chip.ai{max-width:70%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .controls{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0}
 button,.btn{font:inherit;min-height:48px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:8px 14px;cursor:pointer}
 button.primary{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:700}
@@ -64,6 +66,7 @@ ul{padding-left:20px}
 <main>
   <div class="stage">
     <video id="video" playsinline muted autoplay></video>
+    <canvas id="aiCanvas"></canvas>
     <div class="hud">
       <div class="row">
         <span class="chip rec" id="hudRec" hidden>● REC</span>
@@ -73,6 +76,7 @@ ul{padding-left:20px}
       </div>
       <div class="row">
         <span class="cam" id="hudCam" hidden></span>
+        <span class="chip ai" id="hudAI" hidden></span>
         <span class="chip" id="hudInfo" style="margin-left:auto"></span>
       </div>
     </div>
@@ -110,6 +114,12 @@ ul{padding-left:20px}
       <label class="f">加速度門檻 <select name="gThreshold"><option value="0">關閉（只用手動）</option><option value="1">1.0 g（敏感）</option><option value="1.5">1.5 g</option><option value="2">2.0 g</option><option value="3">3.0 g</option><option value="4">4.0 g（遲鈍）</option></select></label>
       <p class="hint" id="motionHint">需要手機的加速度感測器；電腦沒有，只能手動觸發。</p>
 
+      <h3>AI 辨識</h3>
+      <label class="f">辨識 <select name="aiMode"><option value="auto">開啟（依裝置自動選模型）</option><option value="off">關閉</option></select></label>
+      <label class="f">畫面顯示辨識框 <input name="aiBoxes" type="checkbox"></label>
+      <p class="hint">目前可辨識行人、汽車、機車、公車、貨車、自行車、紅綠燈（還不分燈號）。測速照相、警車、燈號與倒數秒數需要之後自行訓練的模型。第一次使用會下載約 10–60MB 的模型，之後可離線。</p>
+      <p class="hint" id="aiInfo"></p>
+
       <h3>記錄區與容量</h3>
       <label class="f">記錄位置 <select name="storage"><option value="opfs">瀏覽器內部儲存</option><option value="dir">選擇資料夾（外接硬碟／記憶卡）</option></select></label>
       <p class="hint" id="storageHint"></p>
@@ -135,7 +145,7 @@ ul{padding-left:20px}
       <ul>
         <li>網頁版只能在<b>前景、螢幕亮著</b>時錄影。切到其他 App 或鎖定螢幕會停止錄影並存檔，回到畫面後自動繼續。</li>
         <li>第一次開啟需要網路；之後可完全離線使用。測速點資料有網路時自動更新，離線時沿用上次的資料。</li>
-        <li>目前不錄聲音，也還沒有 AI 辨識（行人、車輛、號誌等會在下一階段加入）。</li>
+        <li>目前不錄聲音。AI 辨識目前只認得行人、車輛與紅綠燈；測速照相、警車、燈號與秒數會在之後加入。辨識結果不會寫進影片。</li>
         <li>iPhone 的網頁不能選擇資料夾，影片存在瀏覽器內部儲存；請定期在「影片」裡下載或分享出來。</li>
         <li>測速點資料來源：內政部警政署「測速執法設置點」（政府資料開放平臺 dataset 7320）。提醒僅供參考，請依現場標誌行駛。</li>
       </ul>

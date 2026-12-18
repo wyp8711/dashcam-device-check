@@ -9,6 +9,14 @@
 - 日常／事故分開配額；日常滿了循環刪除最舊檔。支援 `showDirectoryPicker` 的瀏覽器可選單一資料夾當記錄區，其他用 OPFS。
 - 測速照相點：`.github/workflows/speedcams.yml` 每天把警政署「測速執法設置點」（data.gov.tw/dataset/7320）轉成 `app/data/speedcams.json`；App 有網路時更新、離線沿用快取。依 GPS 位置與行進方向提醒（語音或提示音）。
 - Service Worker 快取整個 App，首次載入後可離線使用；Wake Lock 保持螢幕常亮。
+- AI 物件辨識（`app/js/detect.js`）：iPhone 用 MediaPipe EfficientDet-Lite0（GPU），Android 用 YOLOX-Nano（ONNX Runtime WASM 多執行緒，跑在 Worker），電腦用 YOLOX-S 640（ONNX Runtime WebGPU，沒有 WebGPU 時退回 YOLOX-Nano）。辨識頻率依裝置預設（iPhone 5、Android 2、電腦 10 次/秒），接近測速點時提高，推論變慢時自動降低。模型與執行檔放在 `app/ai/`，第一次使用時快取。目前只認得 COCO 的行人、車輛、紅綠燈等類別。
 
 ## 第三方程式
 - `app/js/vendor/mp4-muxer.mjs`：mp4-muxer 5.2.2，MIT License，© 2023 Vanilagy。
+- `app/ai/ort/`：ONNX Runtime Web 1.31.1，MIT License，© Microsoft Corporation。
+- `app/ai/mediapipe/`：MediaPipe Tasks Vision 1.5.0，Apache License 2.0（見該資料夾 LICENSE），© Google LLC。
+- `app/ai/models/yolox_nano.onnx`、`yolox_s.onnx`：YOLOX（Megvii-BaseDetection/YOLOX 官方 ONNX），Apache License 2.0。
+- `app/ai/models/effdet0_fp16.tflite`：MediaPipe EfficientDet-Lite0，Apache License 2.0（litert-community 模型卡）。
+- 以上模型皆以 COCO 資料集訓練。
+
+注意：`models/` 比較頁內含 AGPL-3.0 的 YOLO26n／YOLO11n 權重與 Ultralytics 範例圖，只供測試，閉源版本不可包含。
