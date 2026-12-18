@@ -93,7 +93,9 @@ ul{margin:4px 0;padding-inline-start:20px}
 <section>
  <h2>3. 降頻辨識模擬</h2>
  <p class="mut">用選定的項目，分別以每秒 1、2、5、10 次和「全速」辨識各 5 秒，同時量測預覽畫面的流暢度（畫面更新率與最長卡頓），看降頻能省多少負擔。</p>
- <div class="row"><label for="rateCand">項目：</label><select id="rateCand"></select><button id="runRate">開始模擬</button></div>
+ <div class="row"><label for="rateCand">項目：</label><select id="rateCand"></select><button id="runRate">開始模擬</button><button class="alt" id="runLong">長時間測試（3 分鐘，每秒 5 次）</button></div>
+ <p class="mut">長時間測試用來確認會不會越跑越慢或當機。中途當機的話，重新打開頁面會顯示撐了幾秒。</p>
+ <p class="sum" id="sumLong"></p>
  <p class="sum" id="sumRate">尚未執行</p>
  <div class="scroll" id="outRate"></div>
 </section>
@@ -108,11 +110,11 @@ ul{margin:4px 0;padding-inline-start:20px}
  <h2>授權與來源</h2>
  <ul class="mut">
   <li>YOLO26n、YOLO11n：Ultralytics，AGPL‑3.0（商用閉源需另購 Enterprise License）。本頁 ONNX 檔由官方 .pt 匯出。</li>
-  <li>YOLOX‑Nano：Megvii，Apache‑2.0。</li>
-  <li>EfficientDet‑Lite0：Google MediaPipe 官方模型；MediaPipe Tasks 為 Apache‑2.0。</li>
+  <li>YOLOX‑Nano／Tiny／S：Megvii，Apache‑2.0（官方 ONNX 檔）。</li>
+  <li>EfficientDet‑Lite0：Google MediaPipe 官方模型，模型檔 Apache‑2.0（litert-community 模型卡）；MediaPipe Tasks 為 Apache‑2.0。</li>
   <li>COCO‑SSD：TensorFlow.js models，Apache‑2.0。</li>
   <li>ONNX Runtime Web：MIT。TensorFlow.js：Apache‑2.0。</li>
-  <li>測試圖 bus.jpg 取自 Ultralytics 專案的範例圖。</li>
+  <li>測試圖 bus.jpg 取自 Ultralytics 專案的範例圖（AGPL 專案內的檔案，正式閉源 App 不應內含）。</li>
  </ul>
 </section>
 </div></main>
@@ -125,7 +127,7 @@ ul{margin:4px 0;padding-inline-start:20px}
 <div class="wrap" style="padding:0 16px 24px"><details><summary>手動複製（若複製按鈕無效）</summary><textarea id="rawOut" readonly></textarea></details></div>
 
 <script type="module">
-const VERSION = '2026-12-18.m3';
+const VERSION = '2026-12-18.m4';
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -165,20 +167,24 @@ $('envline').textContent = `WASM 執行緒 ${THREADS}${window.crossOriginIsolate
 /* ---------- 候選組合 ---------- */
 // map：COCO val2017 mAP50-95（官方數字，輸入解析度不同時會較低）
 const C = [
- { id: 'yolo26n-320-webgpu', fw: 'ort', ep: 'webgpu', file: 'yolo26n_320.onnx', S: 320, kind: 'e2e', name: 'YOLO26n 320', lic: 'AGPL', map: '40.9@640', q: true },
- { id: 'yolo26n-320-wasm', fw: 'ort', ep: 'wasm', file: 'yolo26n_320.onnx', S: 320, kind: 'e2e', name: 'YOLO26n 320', lic: 'AGPL', map: '40.9@640', q: true },
- { id: 'yolo26n-320-int8-wasm', fw: 'ort', ep: 'wasm', file: 'yolo26n_320_int8.onnx', S: 320, kind: 'e2e', name: 'YOLO26n 320 int8', lic: 'AGPL', map: '—', q: true },
+ { id: 'yolo26n-320-webgpu', fw: 'ort', ep: 'webgpu', file: 'yolo26n_320.onnx', S: 320, kind: 'e2e', name: 'YOLO26n 320', lic: 'AGPL', map: '40.9@640', q: false },
+ { id: 'yolo26n-320-wasm', fw: 'ort', ep: 'wasm', file: 'yolo26n_320.onnx', S: 320, kind: 'e2e', name: 'YOLO26n 320', lic: 'AGPL', map: '40.9@640', q: false },
+ { id: 'yolo26n-320-int8-wasm', fw: 'ort', ep: 'wasm', file: 'yolo26n_320_int8.onnx', S: 320, kind: 'e2e', name: 'YOLO26n 320 int8', lic: 'AGPL', map: '—', q: false },
  { id: 'yolo26n-320-fp16-webgpu', fw: 'ort', ep: 'webgpu', file: 'yolo26n_320_fp16.onnx', S: 320, kind: 'e2e', name: 'YOLO26n 320 fp16', lic: 'AGPL', map: '—', q: false },
  { id: 'yolo26n-480-webgpu', fw: 'ort', ep: 'webgpu', file: 'yolo26n_480.onnx', S: 480, kind: 'e2e', name: 'YOLO26n 480', lic: 'AGPL', map: '40.9@640', q: false },
- { id: 'yolo26n-640-webgpu', fw: 'ort', ep: 'webgpu', file: 'yolo26n_640.onnx', S: 640, kind: 'e2e', name: 'YOLO26n 640', lic: 'AGPL', map: '40.9', q: true },
+ { id: 'yolo26n-640-webgpu', fw: 'ort', ep: 'webgpu', file: 'yolo26n_640.onnx', S: 640, kind: 'e2e', name: 'YOLO26n 640', lic: 'AGPL', map: '40.9', q: false },
  { id: 'yolo26n-640-wasm', fw: 'ort', ep: 'wasm', file: 'yolo26n_640.onnx', S: 640, kind: 'e2e', name: 'YOLO26n 640', lic: 'AGPL', map: '40.9', q: false },
  { id: 'yolo11n-320-webgpu', fw: 'ort', ep: 'webgpu', file: 'yolo11n_320.onnx', S: 320, kind: 'v8', name: 'YOLO11n 320', lic: 'AGPL', map: '39.5@640', q: false },
  { id: 'yolo11n-320-wasm', fw: 'ort', ep: 'wasm', file: 'yolo11n_320.onnx', S: 320, kind: 'v8', name: 'YOLO11n 320', lic: 'AGPL', map: '39.5@640', q: false },
  { id: 'yolox-nano-416-webgpu', fw: 'ort', ep: 'webgpu', file: 'yolox_nano.onnx', S: 416, kind: 'yolox', name: 'YOLOX-Nano 416', lic: 'Apache', map: '25.8', q: true },
  { id: 'yolox-nano-416-wasm', fw: 'ort', ep: 'wasm', file: 'yolox_nano.onnx', S: 416, kind: 'yolox', name: 'YOLOX-Nano 416', lic: 'Apache', map: '25.8', q: true },
+ { id: 'yolox-tiny-416-webgpu', fw: 'ort', ep: 'webgpu', file: 'yolox_tiny.onnx', S: 416, kind: 'yolox', name: 'YOLOX-Tiny 416', lic: 'Apache', map: '32.8', q: true },
+ { id: 'yolox-tiny-416-wasm', fw: 'ort', ep: 'wasm', file: 'yolox_tiny.onnx', S: 416, kind: 'yolox', name: 'YOLOX-Tiny 416', lic: 'Apache', map: '32.8', q: true },
+ { id: 'yolox-s-640-webgpu', fw: 'ort', ep: 'webgpu', file: 'yolox_s.onnx', S: 640, kind: 'yolox', name: 'YOLOX-S 640', lic: 'Apache', map: '40.5', q: true },
+ { id: 'yolox-s-640-wasm', fw: 'ort', ep: 'wasm', file: 'yolox_s.onnx', S: 640, kind: 'yolox', name: 'YOLOX-S 640', lic: 'Apache', map: '40.5', q: false },
  { id: 'effdet0-gpu', fw: 'mp', delegate: 'GPU', file: 'effdet0_fp16.tflite', S: 320, name: 'EfficientDet-Lite0 fp16', lic: 'Apache', map: '25.7', q: true },
  { id: 'effdet0-int8-cpu', fw: 'mp', delegate: 'CPU', file: 'effdet0_int8.tflite', S: 320, name: 'EfficientDet-Lite0 int8', lic: 'Apache', map: '25.7', q: true },
- { id: 'cocossd-webgl', fw: 'tfjs', be: 'webgl', S: 300, name: 'COCO-SSD lite（目前基準）', lic: 'Apache', map: '約 22', q: true },
+ { id: 'cocossd-webgl', fw: 'tfjs', be: 'webgl', S: 300, name: 'COCO-SSD lite（目前基準）', lic: 'Apache', map: '約 22', q: false },
  { id: 'cocossd-wasm', fw: 'tfjs', be: 'wasm', S: 300, name: 'COCO-SSD lite（目前基準）', lic: 'Apache', map: '約 22', q: false },
 ];
 const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -186,7 +192,7 @@ const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform 
 for (const c of C) if (c.fw === 'mp' && IOS) { c.q = false; c.iosCrash = true; }
 C.sort((a, b) => (a.fw === 'mp') - (b.fw === 'mp'));
 const fwLabel = c => c.fw === 'ort' ? `ONNX Runtime Web · ${c.ep === 'webgpu' ? 'WebGPU' : 'WASM'}` : c.fw === 'mp' ? `MediaPipe · ${c.delegate}` : `TF.js · ${c.be.toUpperCase()}`;
-$('cands').innerHTML = C.map(c => `<label class="chk"><input type="checkbox" value="${c.id}" ${c.q ? 'checked' : ''}><span><b>${esc(c.name)}</b><span class="tag ${c.lic === 'AGPL' ? 'agpl' : ''}">${c.lic}</span><br><span class="mut">${fwLabel(c)} · 輸入 ${c.S} · mAP ${c.map}${c.iosCrash ? ' · <b>iPhone 會當機，預設不測</b>' : ''}</span></span></label>`).join('');
+$('cands').innerHTML = C.map(c => `<label class="chk"><input type="checkbox" value="${c.id}" ${c.q ? 'checked' : ''}><span><b>${esc(c.name)}</b><span class="tag ${c.lic === 'AGPL' ? 'agpl' : ''}">${c.lic === 'AGPL' ? 'AGPL・僅參考' : c.lic}</span><br><span class="mut">${fwLabel(c)} · 輸入 ${c.S} · mAP ${c.map}${c.iosCrash ? ' · <b>iPhone 會當機，預設不測</b>' : ''}</span></span></label>`).join('');
 const setChecks = f => document.querySelectorAll('#cands input').forEach(i => i.checked = f(C.find(c => c.id === i.value)));
 $('selQuick').onclick = () => setChecks(c => c.q);
 $('selAll').onclick = () => setChecks(() => true);
@@ -214,7 +220,9 @@ async function openSource() {
 function closeSource() { stream?.getTracks().forEach(t => t.stop()); stream = null; video = null; }
 function grab() { if (video) { if (video.paused) video.play().catch(() => {}); fg.drawImage(video, 0, 0, frame.width, frame.height); } else fg.drawImage(testImg, 0, 0); }
 function paint(dets) {
- view.width = 640; view.height = Math.round(640 * frame.height / frame.width);
+ // 尺寸不變就不要重設：每次設定 width/height 都會重新配置畫布記憶體，iPhone Safari 會因此當機
+ const vh = Math.round(640 * frame.height / frame.width);
+ if (view.width !== 640 || view.height !== vh) { view.width = 640; view.height = vh; }
  vg.drawImage(frame, 0, 0, view.width, view.height);
  const k = view.width / frame.width; vg.lineWidth = 2; vg.font = '14px system-ui'; vg.textBaseline = 'top';
  for (const d of dets || []) {
@@ -227,7 +235,7 @@ function paint(dets) {
 /* ---------- 前處理與後處理 ---------- */
 const lb = document.createElement('canvas'), lg = lb.getContext('2d', { willReadFrequently: true });
 function letterbox(S, mode) {
- lb.width = lb.height = S;
+ if (lb.width !== S || lb.height !== S) lb.width = lb.height = S;
  const r = Math.min(S / frame.width, S / frame.height), w = Math.round(frame.width * r), h = Math.round(frame.height * r);
  const px = Math.floor((S - w) / 2), py = Math.floor((S - h) / 2);
  lg.fillStyle = 'rgb(114,114,114)'; lg.fillRect(0, 0, S, S); lg.drawImage(frame, px, py, w, h);
@@ -401,7 +409,7 @@ function finishBench() {
  $('runBench').disabled = false; $('stopBench').disabled = true;
 }
 $('stopBench').onclick = () => { stopFlag = true; S.run = null; save(); };
-$('clearRes').onclick = () => { for (const k in R.bench) delete R.bench[k]; S.rate = R.rate = null; S.run = null; save(); renderBench(); $('outRate').innerHTML = ''; $('sumRate').textContent = '尚未執行'; finishBench(); };
+$('clearRes').onclick = () => { for (const k in R.bench) delete R.bench[k]; S.rate = R.rate = null; S.long = R.long = null; $('sumLong').textContent = ''; S.run = null; save(); renderBench(); $('outRate').innerHTML = ''; $('sumRate').textContent = '尚未執行'; finishBench(); };
 
 
 /* ---------- 降頻模擬 ---------- */
@@ -448,6 +456,7 @@ function textSummary() {
  const L = [`裝置：${R.deviceName || '(未填)'}`, `UA：${navigator.userAgent}`, `模型比較頁版本：${VERSION}`, `輸入：${R.input || '未執行'} · WASM 執行緒 ${THREADS} · 隔離 ${window.crossOriginIsolated ? '是' : '否'} · GPU ${gpuInfo ? [gpuInfo.vendor, gpuInfo.architecture].filter(Boolean).join(' ') + (gpuInfo.f16 ? ' f16' : '') : '無'}`];
  for (const [id, r] of Object.entries(R.bench)) L.push(r.error ? `${id}: 失敗 ${r.error}` : `${id}: ${r.fps} FPS（總 ${r.avgMs} / 推論 ${r.inferMs} / p90 ${r.p90Ms} ms，載入 ${r.loadS}s，n=${r.n}）${r.dets ? ' ' + r.dets : ''}`);
  if (R.rate) { L.push(`降頻 ${R.rate.id}${R.rate.error ? ' 失敗 ' + R.rate.error : ''}`); for (const r of R.rate.rows) L.push(`  ${r.target}: 實際 ${r.achievedHz}/s，${r.avgMs}ms，佔用 ${r.busyPct}%，預覽 ${r.previewFps}fps，最長卡頓 ${r.maxGapMs}ms`); }
+ if (R.long) L.push(longText(R.long));
  return L.join('\n');
 }
 async function copy(text) {
@@ -459,7 +468,44 @@ $('copyText').onclick = () => copy(textSummary());
 $('copyJson').onclick = () => { R.deviceName = $('devname').value.trim(); copy(JSON.stringify(R, null, 2)); };
 $('clearCache').onclick = async () => { const k = await caches.keys(); for (const x of k) if (x.startsWith('model-bench-')) await caches.delete(x); $('cacheMsg').textContent = '已清除'; };
 $('src').onchange = async () => { await openSource(); grab(); paint([]); closeSource(); };
+/* ---------- 長時間測試 ---------- */
+const LONG_S = 180, LONG_HZ = 5;
+const longText = L => L.crashed ? `長時間 ${L.id}：第 ${L.survivedS} 秒左右當機（已辨識 ${L.runs} 次，前 30 秒平均 ${L.firstMs ?? '?'}ms）` : L.error ? `長時間 ${L.id}：失敗 ${L.error}` : `長時間 ${L.id}：${L.survivedS} 秒完成，${L.runs} 次，前 30 秒 ${L.firstMs}ms → 最後 30 秒 ${L.lastMs}ms，預覽 ${L.previewFps}fps`;
+$('runLong').onclick = () => { S.longRun = { id: $('rateCand').value, src: $('src').value, started: false }; save(); if (dirty) { location.reload(); return; } runLong(); };
+async function runLong() {
+ const c = C.find(x => x.id === S.longRun.id); $('src').value = S.longRun.src;
+ $('runLong').disabled = $('runRate').disabled = true; $('sumLong').className = 'sum run'; $('sumLong').textContent = `載入 ${c.name}…`;
+ let runner, running = true; const L = { id: c.id, name: c.name, fw: fwLabel(c), runs: 0, survivedS: 0 };
+ try {
+  await openSource(); runner = await withTimeout(makeRunner(c), 120000, '載入'); grab(); await runner.run();
+  Object.assign(S.longRun, { started: true, runs: 0, survivedS: 0 }); save();
+  let frames = 0, dets = [];
+  const raf = () => { frames++; grab(); paint(dets); if (running) requestAnimationFrame(raf); };
+  requestAnimationFrame(raf);
+  const t0 = performance.now(), first = [], last = []; let next = t0, beat = t0;
+  while (performance.now() - t0 < LONG_S * 1000) {
+   const now = performance.now();
+   if (now < next) { await sleep(Math.min(20, next - now)); continue; }
+   const t = performance.now(); const o = await runner.run(); const ms = performance.now() - t; dets = o.dets; L.runs++;
+   const el = (t - t0) / 1000; if (el < 30) first.push(ms); if (el > LONG_S - 30) last.push(ms);
+   next = t + 1000 / LONG_HZ;
+   if (t - beat > 5000) { beat = t; S.longRun.runs = L.runs; S.longRun.survivedS = Math.round(el); S.longRun.firstMs = first.length ? +(first.reduce((a, b) => a + b, 0) / first.length).toFixed(1) : null; save(); $('sumLong').textContent = `${c.name}：已跑 ${Math.round(el)} / ${LONG_S} 秒，${L.runs} 次`; }
+  }
+  running = false;
+  const avg = a => +(a.reduce((x, y) => x + y, 0) / a.length).toFixed(1);
+  Object.assign(L, { survivedS: LONG_S, firstMs: avg(first), lastMs: avg(last), previewFps: +(frames / LONG_S).toFixed(1) });
+  $('sumLong').className = 'sum ok';
+ } catch (e) { L.error = errStr(e); $('sumLong').className = 'sum no'; }
+ running = false;
+ try { runner?.dispose(); } catch {}
+ closeSource(); R.long = S.long = L; S.longRun = null; save(); $('sumLong').textContent = longText(L); $('runLong').disabled = $('runRate').disabled = false;
+}
 /* ---------- 載入時接續 ---------- */
+R.long = S.long || null; if (R.long) $('sumLong').textContent = longText(R.long);
+if (S.longRun) {
+ if (S.longRun.started) { const c = C.find(x => x.id === S.longRun.id); R.long = S.long = { id: c.id, name: c.name, fw: fwLabel(c), crashed: true, survivedS: S.longRun.survivedS, runs: S.longRun.runs, firstMs: S.longRun.firstMs }; S.longRun = null; save(); $('sumLong').className = 'sum no'; $('sumLong').textContent = longText(R.long); }
+ else { $('rateCand').value = S.longRun.id; setTimeout(runLong, 500); }
+}
 if (!S.run) for (const k in R.bench) if (R.bench[k].running) delete R.bench[k];
 renderBench(); if (R.rate) $('outRate').innerHTML = rateTable(R.rate);
 if (S.rateRun) {
