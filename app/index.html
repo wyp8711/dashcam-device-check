@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0d10">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>行車記錄器</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<style>
+:root{--bg:#0b0d10;--panel:#151a20;--line:#2a323c;--ink:#e8edf2;--mute:#93a1b0;--red:#ff4d4f;--amber:#ffb020;--green:#3ecf8e;--blue:#4da3ff}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif}
+body{padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+main{max-width:1100px;margin:0 auto;padding:10px}
+.stage{position:relative;background:#000;border-radius:10px;overflow:hidden;aspect-ratio:16/9;max-height:70vh;margin:0 auto}
+video{width:100%;height:100%;object-fit:contain;display:block}
+.hud{position:absolute;inset:0;pointer-events:none;display:flex;flex-direction:column;justify-content:space-between;padding:8px;font-variant-numeric:tabular-nums}
+.hud .row{display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start}
+.chip{background:rgba(0,0,0,.6);border-radius:6px;padding:2px 8px;font-size:14px}
+.chip.rec{color:var(--red);font-weight:700}
+.chip.evt{background:var(--red);color:#fff;font-weight:700}
+.speed{font-size:34px;font-weight:700;line-height:1;margin-left:auto;background:rgba(0,0,0,.6);border-radius:8px;padding:4px 10px}
+.speed small{font-size:14px;font-weight:400}
+.cam{background:var(--amber);color:#111;font-weight:700;border-radius:8px;padding:6px 10px;font-size:18px}
+.cam.over{background:var(--red);color:#fff}
+.controls{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0}
+button,.btn{font:inherit;min-height:48px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:8px 14px;cursor:pointer}
+button.primary{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:700}
+button.primary.on{background:#333b45;border-color:#333b45}
+button.danger{background:var(--red);border-color:var(--red);color:#fff;font-weight:700}
+button.danger.on{animation:pulse 1s infinite}
+button:disabled{opacity:.45}
+@keyframes pulse{50%{filter:brightness(1.4)}}
+.status{display:flex;flex-wrap:wrap;gap:6px 14px;color:var(--mute);font-size:14px;margin:4px 0 10px}
+.status b{color:var(--ink);font-weight:600}
+details{background:var(--panel);border:1px solid var(--line);border-radius:10px;margin:10px 0}
+summary{padding:12px 14px;cursor:pointer;font-weight:600}
+.body{padding:0 14px 14px}
+label.f{display:grid;grid-template-columns:minmax(120px,40%) 1fr;gap:8px;align-items:center;margin:8px 0}
+select,input{font:inherit;min-height:40px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);padding:4px 8px;width:100%}
+input[type=checkbox]{width:22px;min-height:22px}
+.hint{color:var(--mute);font-size:13px;margin:2px 0 8px}
+.msg{padding:8px 12px;border-radius:8px;margin:8px 0;background:#2a1f0a;color:#ffd58a;font-size:14px}
+.msg.err{background:#2b1012;color:#ffb3b5}
+.msg:empty{display:none}
+table{width:100%;border-collapse:collapse;font-size:14px}
+td{padding:6px 4px;border-top:1px solid var(--line);vertical-align:middle}
+td.act{white-space:nowrap;text-align:right}
+td.act button{min-height:34px;padding:2px 10px;margin-left:4px}
+.tabs{display:flex;gap:8px;margin-bottom:8px}
+.tabs button{min-height:38px}
+.tabs button.sel{border-color:var(--blue);color:var(--blue)}
+.bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden;margin:4px 0 10px}
+.bar i{display:block;height:100%;background:var(--blue)}
+ul{padding-left:20px}
+@media (orientation:landscape) and (max-height:520px){.stage{max-height:78vh}main{padding:4px}}
+</style>
+</head>
+<body>
+<main>
+  <div class="stage">
+    <video id="video" playsinline muted autoplay></video>
+    <div class="hud">
+      <div class="row">
+        <span class="chip rec" id="hudRec" hidden>● REC</span>
+        <span class="chip evt" id="hudEvt" hidden>事故錄影</span>
+        <span class="chip" id="hudClock"></span>
+        <span class="speed" id="hudSpeed">--<small> km/h</small></span>
+      </div>
+      <div class="row">
+        <span class="cam" id="hudCam" hidden></span>
+        <span class="chip" id="hudInfo" style="margin-left:auto"></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button class="primary" id="btnRec">開始錄影</button>
+    <button class="danger" id="btnEvt" disabled>事故錄影</button>
+  </div>
+  <div class="msg" id="msg"></div>
+  <div class="status" id="status"></div>
+
+  <details id="secFiles">
+    <summary>影片</summary>
+    <div class="body">
+      <div class="tabs"><button data-kind="event" class="sel">事故影像</button><button data-kind="daily">日常影像</button></div>
+      <div id="fileUsage" class="hint"></div>
+      <table id="fileTable"></table>
+    </div>
+  </details>
+
+  <details id="secSettings">
+    <summary>設定</summary>
+    <div class="body" id="settingsForm">
+      <h3>鏡頭與畫質</h3>
+      <label class="f">鏡頭 <select name="cameraId"><option value="">自動（後鏡頭優先）</option></select></label>
+      <label class="f">事故錄影畫質 <select name="eventQuality"></select></label>
+      <p class="hint">鏡頭會一直以事故畫質擷取，日常影像由它縮小而來。網頁版實測：iPhone 15 Pro 為 1080p30 或 720p60，Seeker 最高 30fps，Logi C270 為 720p。</p>
+      <label class="f">日常錄影解析度 <select name="dailyWidth"><option value="320">320（寬）</option><option value="480">480</option><option value="640">640</option><option value="1280">1280（720p）</option></select></label>
+      <label class="f">日常錄影幀率 <select name="dailyFps"><option>5</option><option>10</option><option>15</option><option>24</option><option>30</option></select></label>
+      <label class="f">日常片段長度 <select name="segmentMinutes"><option value="1">1 分鐘</option><option value="3">3 分鐘</option><option value="5">5 分鐘</option></select></label>
+      <label class="f">事發前保留秒數 <select name="preSeconds"><option>5</option><option>10</option><option>15</option><option>20</option></select></label>
+
+      <h3>事故偵測</h3>
+      <label class="f">加速度門檻 <select name="gThreshold"><option value="0">關閉（只用手動）</option><option value="1">1.0 g（敏感）</option><option value="1.5">1.5 g</option><option value="2">2.0 g</option><option value="3">3.0 g</option><option value="4">4.0 g（遲鈍）</option></select></label>
+      <p class="hint" id="motionHint">需要手機的加速度感測器；電腦沒有，只能手動觸發。</p>
+
+      <h3>記錄區與容量</h3>
+      <label class="f">記錄位置 <select name="storage"><option value="opfs">瀏覽器內部儲存</option><option value="dir">選擇資料夾（外接硬碟／記憶卡）</option></select></label>
+      <p class="hint" id="storageHint"></p>
+      <button id="btnPickFolder" hidden>重新選擇資料夾</button>
+      <label class="f">日常影像配額（GB） <input name="dailyQuotaGB" type="number" min="0.1" step="0.1"></label>
+      <label class="f">事故影像配額（GB） <input name="eventQuotaGB" type="number" min="0.1" step="0.1"></label>
+      <p class="hint">日常影像滿了會從最舊的開始刪除（循環錄影）；事故影像不會被自動刪除，配額滿了就停止事故錄影。</p>
+      <div id="quotaInfo" class="hint"></div>
+
+      <h3>測速照相提醒</h3>
+      <label class="f">提醒方式 <select name="alertMode"><option value="voice">語音</option><option value="beep">提示音</option><option value="off">關閉</option></select></label>
+      <label class="f">超速時再提醒 <input name="speedWarn" type="checkbox"></label>
+      <p class="hint" id="voiceHint"></p>
+      <button id="btnTestAlert">試聽提醒</button>
+      <button id="btnUpdateCams">更新測速點資料</button>
+      <p class="hint" id="camsInfo"></p>
+    </div>
+  </details>
+
+  <details>
+    <summary>說明與限制</summary>
+    <div class="body">
+      <ul>
+        <li>網頁版只能在<b>前景、螢幕亮著</b>時錄影。切到其他 App 或鎖定螢幕會停止錄影並存檔，回到畫面後自動繼續。</li>
+        <li>第一次開啟需要網路；之後可完全離線使用。測速點資料有網路時自動更新，離線時沿用上次的資料。</li>
+        <li>目前不錄聲音，也還沒有 AI 辨識（行人、車輛、號誌等會在下一階段加入）。</li>
+        <li>iPhone 的網頁不能選擇資料夾，影片存在瀏覽器內部儲存；請定期在「影片」裡下載或分享出來。</li>
+        <li>測速點資料來源：內政部警政署「測速執法設置點」（政府資料開放平臺 dataset 7320）。提醒僅供參考，請依現場標誌行駛。</li>
+      </ul>
+      <p class="hint" id="version"></p>
+    </div>
+  </details>
+</main>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
