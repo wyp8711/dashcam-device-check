@@ -1,0 +1,336 @@
+import { Store, canPickFolder, storageEstimate } from './storage.js';
+import { Recorder, QUALITY } from './recorder.js';
+import { SpeedCams, HeadingTracker, distance } from './speedcam.js';
+import { unlockAudio, notify, voiceInfo } from './alerts.js';
+
+const VERSION = '2026-12-18.1';
+const $ = s => document.querySelector(s);
+const GB = 1024 ** 3;
+const fmtBytes = b => b >= GB ? (b / GB).toFixed(2) + ' GB' : (b / 1024 ** 2).toFixed(1) + ' MB';
+
+// ---------- 設定 ----------
+const DEFAULTS = {
+  cameraId: '', eventQuality: 'max', dailyWidth: 320, dailyFps: 15, segmentMinutes: 3, preSeconds: 10,
+  eventPartMinutes: 1, gThreshold: 2, storage: 'opfs', dailyQuotaGB: 2, eventQuotaGB: 4,
+  alertMode: 'voice', speedWarn: true,
+};
+const NUMERIC = ['dailyWidth', 'dailyFps', 'segmentMinutes', 'preSeconds', 'gThreshold', 'dailyQuotaGB', 'eventQuotaGB'];
+let S = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('dashcam.settings') || '{}') };
+const derived = () => ({ ...S, dailyQuotaBytes: S.dailyQuotaGB * GB, eventQuotaBytes: S.eventQuotaGB * GB });
+function saveSettings() { localStorage.setItem('dashcam.settings', JSON.stringify(S)); }
+
+const form = $('#settingsForm');
+const qSel = form.querySelector('[name=eventQuality]');
+for (const [k, v] of Object.entries(QUALITY)) qSel.add(new Option(v.label, k));
+if (!canPickFolder) {
+  form.querySelector('[name=storage] option[value=dir]').disabled = true;
+  if (S.storage === 'dir') S.storage = 'opfs';
+}
+function fillForm() {
+  for (const el of form.querySelectorAll('[name]')) {
+    if (el.type === 'checkbox') el.checked = !!S[el.name];
+    else el.value = String(S[el.name]);
+  }
+  $('#btnPickFolder').hidden = S.storage !== 'dir';
+}
+form.addEventListener('change', async e => {
+  const el = e.target;
+  if (!el.name) return;
+  S[el.name] = el.type === 'checkbox' ? el.checked : NUMERIC.includes(el.name) ? Number(el.value) : el.value;
+  saveSettings();
+  if (el.name === 'storage') {
+    $('#btnPickFolder').hidden = S.storage !== 'dir';
+    await openStore(true);
+  }
+  if (rec.running && ['cameraId', 'eventQuality', 'dailyWidth', 'dailyFps', 'segmentMinutes', 'preSeconds'].includes(el.name)) {
+    showMsg('畫質相關的設定會在下次開始錄影時生效。');
+  }
+  rec.settings = derived();
+  refreshQuota();
+});
+
+// ---------- 訊息 ----------
+function showMsg(t, err = false) {
+  const m = $('#msg');
+  m.textContent = t; m.className = 'msg' + (err ? ' err' : '');
+  clearTimeout(showMsg.t);
+  if (t) showMsg.t = setTimeout(() => { m.textContent = ''; }, err ? 15000 : 6000);
+}
+
+// ---------- 儲存 ----------
+const store = new Store();
+async function openStore(fromClick = false) {
+  try {
+    if (S.storage === 'dir' && !fromClick) {
+      // 重新取得資料夾權限需要點擊，先用 OPFS 顯示，開始錄影時再切換
+      await store.open('opfs');
+    } else {
+      await store.open(S.storage);
+    }
+  } catch (e) {
+    showMsg(e.message, true);
+    S.storage = 'opfs'; saveSettings(); fillForm();
+    await store.open('opfs');
+  }
+  $('#storageHint').textContent = `目前記錄區：${store.label}` + (canPickFolder ? '。只能選一個資料夾，日常與事故影像會分別放在其中的 daily／event 子資料夾。' : '。這個瀏覽器不能選資料夾（例如 iPhone）。');
+  refreshQuota(); renderFiles();
+}
+$('#btnPickFolder').addEventListener('click', async () => {
+  try { await store.pickFolder(); await openStore(true); } catch (e) { if (e.name !== 'AbortError') showMsg(e.message, true); }
+});
+
+async function refreshQuota() {
+  const est = await storageEstimate();
+  const d = store.used('daily'), ev = store.used('event');
+  let t = `已用：日常 ${fmtBytes(d)} / ${S.dailyQuotaGB} GB，事故 ${fmtBytes(ev)} / ${S.eventQuotaGB} GB。`;
+  if (store.backend === 'opfs' && est) {
+    t += ` 瀏覽器可用空間約 ${fmtBytes(est.quota - est.usage)}。`;
+    if ((S.dailyQuotaGB + S.eventQuotaGB) * GB > est.quota) t += ' ⚠ 兩個配額加起來超過瀏覽器給的空間。';
+  }
+  $('#quotaInfo').textContent = t;
+}
+
+// ---------- 影片清單 ----------
+let fileKind = 'event';
+document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => {
+  fileKind = b.dataset.kind;
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('sel', x === b));
+  renderFiles();
+}));
+function renderFiles() {
+  const list = store.list(fileKind);
+  const quota = fileKind === 'daily' ? S.dailyQuotaGB : S.eventQuotaGB;
+  const used = store.used(fileKind);
+  $('#fileUsage').innerHTML = `${list.length} 個檔案，${fmtBytes(used)} / ${quota} GB<div class="bar"><i style="width:${Math.min(100, used / (quota * GB) * 100)}%"></i></div>`;
+  const tb = $('#fileTable');
+  tb.innerHTML = '';
+  for (const f of list.slice(0, 300)) {
+    const tr = tb.insertRow();
+    tr.insertCell().textContent = f.name;
+    tr.insertCell().textContent = fmtBytes(f.size);
+    const a = tr.insertCell(); a.className = 'act';
+    const mk = (t, fn) => { const b = document.createElement('button'); b.textContent = t; b.onclick = fn; a.append(b); };
+    mk('下載', () => download(f.name));
+    if (navigator.canShare) mk('分享', () => share(f.name));
+    mk('刪除', async () => {
+      if (!confirm(`刪除 ${f.name}？`)) return;
+      await store.remove(fileKind, f.name); renderFiles(); refreshQuota();
+    });
+  }
+}
+async function download(name) {
+  const file = await store.file(fileKind, name);
+  const url = URL.createObjectURL(file);
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60e3);
+}
+async function share(name) {
+  const f = await store.file(fileKind, name);
+  const file = new File([f], name, { type: name.endsWith('.json') ? 'application/json' : 'video/mp4' });
+  if (navigator.canShare({ files: [file] })) await navigator.share({ files: [file] }).catch(() => {});
+  else showMsg('這個檔案不能用分享功能傳送，請改用下載。');
+}
+$('#secFiles').addEventListener('toggle', renderFiles);
+
+// ---------- 錄影 ----------
+const video = $('#video');
+const rec = new Recorder(video, store);
+let gps = null;          // 最新定位 {lat, lon, speed(m/s), heading, acc}
+const track = [];        // 最近 15 分鐘的 GPS 軌跡（事故資訊用）
+rec.gpsTrack = sinceUs => track.filter(p => p.t >= sinceUs - 2e6).map(p => ({ time: new Date(performance.timeOrigin + p.t / 1000).toISOString(), lat: p.lat, lon: p.lon, kmh: p.speed != null ? +(p.speed * 3.6).toFixed(1) : null, heading: p.heading, acc: p.acc }));
+const pad = n => String(n).padStart(2, '0');
+function clockText(d = new Date()) {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+rec.getOverlay = () => clockText() + (gps?.speed != null ? `  ${Math.round(gps.speed * 3.6)} km/h` : '') + (gps ? `  ${gps.lat.toFixed(5)},${gps.lon.toFixed(5)}` : '');
+
+rec.addEventListener('event', e => {
+  const d = e.detail;
+  $('#hudEvt').hidden = !d.active;
+  const b = $('#btnEvt');
+  b.classList.toggle('on', d.active);
+  b.textContent = d.active ? '停止事故錄影' : '事故錄影';
+  if (d.active) showMsg(`事故錄影開始（${d.reason}），含事發前 ${d.preSeconds.toFixed(1)} 秒。`);
+  else showMsg(`事故錄影結束：${d.reason}`);
+});
+rec.addEventListener('saved', e => {
+  if (e.detail.removed) console.info('循環錄影刪除', e.detail.removed, '個舊檔');
+  if ($('#secFiles').open) renderFiles();
+  refreshQuota();
+});
+rec.addEventListener('error', e => showMsg(e.detail.message, true));
+
+let wakeLock = null;
+async function keepAwake() {
+  try { wakeLock = await navigator.wakeLock?.request('screen'); } catch { wakeLock = null; }
+}
+let resumeOnVisible = false;
+document.addEventListener('visibilitychange', async () => {
+  if (document.hidden) {
+    if (rec.running) { resumeOnVisible = true; await stopRecording(true); }
+  } else {
+    if (resumeOnVisible) { resumeOnVisible = false; await startRecording(false); }
+  }
+});
+
+async function startRecording(fromClick = true) {
+  const btn = $('#btnRec');
+  btn.disabled = true;
+  try {
+    if (fromClick) {
+      unlockAudio();
+      await requestMotion();
+      if (S.storage === 'dir' && store.backend !== 'dir') await openStore(true);
+    }
+    startGps();
+    await rec.openCamera(S);
+    await rec.start(derived());
+    await keepAwake();
+    btn.textContent = '停止錄影'; btn.classList.add('on');
+    $('#btnEvt').disabled = false;
+    $('#hudRec').hidden = false;
+    await listCameras();
+  } catch (e) {
+    showMsg('無法開始錄影：' + (e.message || e.name), true);
+    rec.closeCamera();
+  } finally { btn.disabled = false; }
+}
+async function stopRecording(auto = false) {
+  await rec.stop();
+  rec.closeCamera();
+  try { await wakeLock?.release(); } catch { /* 忽略 */ }
+  wakeLock = null;
+  const btn = $('#btnRec');
+  btn.textContent = '開始錄影'; btn.classList.remove('on');
+  $('#btnEvt').disabled = true;
+  $('#hudRec').hidden = true;
+  if (auto) showMsg('畫面切到背景，已停止錄影並存檔；回到畫面會自動繼續。');
+  renderFiles(); refreshQuota();
+}
+$('#btnRec').addEventListener('click', () => rec.running ? stopRecording() : startRecording());
+$('#btnEvt').addEventListener('click', () => {
+  if (rec.event) rec.stopEvent('手動停止');
+  else rec.triggerEvent('手動', { location: gps && { lat: gps.lat, lon: gps.lon } });
+});
+
+async function listCameras() {
+  const sel = form.querySelector('[name=cameraId]');
+  try {
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput');
+    sel.length = 1;
+    devs.forEach((d, i) => sel.add(new Option(d.label || `鏡頭 ${i + 1}`, d.deviceId)));
+    sel.value = S.cameraId;
+  } catch { /* 忽略 */ }
+}
+
+// ---------- 加速度 ----------
+let lastG = 0, peakG = 0, hasMotion = false;
+async function requestMotion() {
+  if (typeof DeviceMotionEvent === 'undefined') return;
+  if (typeof DeviceMotionEvent.requestPermission === 'function') {
+    try { await DeviceMotionEvent.requestPermission(); } catch { /* 被拒 */ }
+  }
+}
+window.addEventListener('devicemotion', e => {
+  let g;
+  const a = e.acceleration;
+  if (a && a.x != null) g = Math.hypot(a.x, a.y, a.z) / 9.81;
+  else {
+    const b = e.accelerationIncludingGravity;
+    if (!b || b.x == null) return;
+    g = Math.abs(Math.hypot(b.x, b.y, b.z) - 9.81) / 9.81;
+  }
+  hasMotion = true;
+  lastG = g; peakG = Math.max(peakG, g);
+  if (S.gThreshold > 0 && g >= S.gThreshold && rec.running) {
+    if (rec.triggerEvent('加速度異常', { g: +g.toFixed(2), location: gps && { lat: gps.lat, lon: gps.lon } })) {
+      notify(S.alertMode === 'off' ? 'beep' : S.alertMode, '偵測到撞擊，開始事故錄影', { urgent: true });
+    }
+  }
+});
+
+// ---------- GPS 與測速點 ----------
+const cams = new SpeedCams();
+const headingT = new HeadingTracker();
+let gpsWatch = null, ahead = null, lastSpeedWarn = 0;
+function startGps() {
+  if (gpsWatch != null || !navigator.geolocation) return;
+  gpsWatch = navigator.geolocation.watchPosition(p => {
+    const c = p.coords;
+    const pos = { lat: c.latitude, lon: c.longitude, speed: c.speed, heading: c.heading, acc: c.accuracy, t: Math.round(performance.now() * 1000) };
+    // 有些裝置不回報速度：用前一點推算
+    const prev = track.at(-1);
+    if ((pos.speed == null || Number.isNaN(pos.speed)) && prev && pos.t > prev.t) pos.speed = distance(prev, pos) / ((pos.t - prev.t) / 1e6);
+    pos.heading = headingT.update(pos);
+    gps = pos;
+    track.push(pos);
+    while (track.length && track[0].t < pos.t - 15 * 60e6) track.shift();
+    onPosition(pos);
+  }, err => showMsg('定位失敗：' + err.message, true), { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
+}
+function onPosition(pos) {
+  if (!cams.cams.length) return;
+  const r = cams.check(pos);
+  ahead = r.ahead;
+  for (const a of r.alerts) {
+    const lim = a.cam.limit ? `，速限 ${a.cam.limit}` : '';
+    notify(S.alertMode, `前方 ${Math.round(a.distance / 50) * 50 || 50} 公尺${a.cam.section ? '區間' : ''}測速照相${lim}`);
+  }
+  const kmh = (pos.speed ?? 0) * 3.6;
+  if (S.speedWarn && ahead?.cam.limit && ahead.distance <= r.alertDist && kmh > ahead.cam.limit + 1 && Date.now() - lastSpeedWarn > 15000) {
+    lastSpeedWarn = Date.now();
+    notify(S.alertMode, `已超速，速限 ${ahead.cam.limit}`);
+  }
+}
+async function loadCams(manual = false) {
+  try {
+    const m = await cams.load();
+    const when = m.updated ? new Date(m.updated).toLocaleDateString('zh-TW') : '未知';
+    $('#camsInfo').textContent = m.count
+      ? `測速點 ${m.count} 筆，資料日期 ${when}${m.fromCache ? '（離線，使用上次下載的資料）' : ''}。`
+      : '測速點資料尚未產生（等待每日自動更新）。';
+    if (manual) showMsg('測速點資料已更新。');
+  } catch (e) {
+    $('#camsInfo').textContent = '測速點資料載入失敗：' + e.message;
+  }
+}
+$('#btnUpdateCams').addEventListener('click', () => loadCams(true));
+$('#btnTestAlert').addEventListener('click', () => { unlockAudio(); notify(S.alertMode === 'off' ? 'beep' : S.alertMode, '前方 300 公尺測速照相，速限 60'); $('#voiceHint').textContent = '語音：' + voiceInfo(); });
+
+// ---------- 畫面更新 ----------
+setInterval(() => {
+  $('#hudClock').textContent = clockText();
+  $('#hudSpeed').firstChild.textContent = gps?.speed != null ? Math.round(gps.speed * 3.6) : '--';
+  const hc = $('#hudCam');
+  if (ahead && ahead.distance < 1000) {
+    hc.hidden = false;
+    hc.textContent = `測速 ${Math.round(ahead.distance)} m${ahead.cam.limit ? ` · 限 ${ahead.cam.limit}` : ''}`;
+    hc.classList.toggle('over', !!ahead.cam.limit && (gps?.speed ?? 0) * 3.6 > ahead.cam.limit);
+  } else hc.hidden = true;
+  const st = rec.stats();
+  const parts = [];
+  if (rec.running) {
+    parts.push(`鏡頭 <b>${rec.cam.width}×${rec.cam.height}@${Math.round(rec.cam.fps)}</b>`);
+    parts.push(`日常 <b>${st.daily.w}×${st.daily.h}@${st.daily.fps}</b>`);
+    parts.push(`事前緩衝 <b>${st.buffered.toFixed(1)} 秒</b>`);
+    if (st.hi.dropped + st.daily.dropped) parts.push(`掉格 ${st.hi.dropped}/${st.daily.dropped}`);
+    if (st.event) parts.push(`事故錄影 <b>${Math.round(st.event.seconds)} 秒</b>`);
+    $('#hudInfo').textContent = st.event ? `事故 ${Math.round(st.event.seconds)}s` : `緩衝 ${st.buffered.toFixed(0)}s`;
+  } else $('#hudInfo').textContent = '';
+  parts.push(`記錄區 <b>${store.backend === 'dir' ? '資料夾' : '內部'}</b>`);
+  parts.push(`GPS <b>${gps ? `±${Math.round(gps.acc)}m` : '未定位'}</b>`);
+  if (hasMotion) { parts.push(`加速度 <b>${lastG.toFixed(2)} g</b>（峰值 ${peakG.toFixed(2)}）`); }
+  parts.push(`螢幕常亮 <b>${wakeLock && !wakeLock.released ? '是' : '否'}</b>`);
+  $('#status').innerHTML = parts.join(' · ');
+}, 500);
+
+// ---------- 啟動 ----------
+$('#version').textContent = `版本 ${VERSION}`;
+fillForm();
+$('#voiceHint').textContent = '';
+if (!('VideoEncoder' in window)) showMsg('這個瀏覽器不支援 WebCodecs，無法錄影。請更新瀏覽器。', true);
+openStore();
+loadCams();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW', e));
+navigator.storage?.persist?.().catch(() => {});

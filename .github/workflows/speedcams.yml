@@ -1,0 +1,40 @@
+name: 更新測速照相點
+
+on:
+  schedule:
+    - cron: '30 20 * * *'   # 每天台灣時間 04:30
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - scripts/build-speedcams.mjs
+      - .github/workflows/speedcams.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: speedcams
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 下載並轉換
+        run: node scripts/build-speedcams.mjs app/data/speedcams.json
+      - name: 有變動才提交
+        run: |
+          if git diff --quiet -- app/data/speedcams.json; then
+            echo "沒有變動"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/data/speedcams.json
+          git commit -m "Update speed camera data"
+          git push
