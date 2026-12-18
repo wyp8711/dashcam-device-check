@@ -125,7 +125,7 @@ ul{margin:4px 0;padding-inline-start:20px}
 <div class="wrap" style="padding:0 16px 24px"><details><summary>手動複製（若複製按鈕無效）</summary><textarea id="rawOut" readonly></textarea></details></div>
 
 <script type="module">
-const VERSION = '2026-12-18.m2';
+const VERSION = '2026-12-18.m3';
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -181,8 +181,12 @@ const C = [
  { id: 'cocossd-webgl', fw: 'tfjs', be: 'webgl', S: 300, name: 'COCO-SSD lite（目前基準）', lic: 'Apache', map: '約 22', q: true },
  { id: 'cocossd-wasm', fw: 'tfjs', be: 'wasm', S: 300, name: 'COCO-SSD lite（目前基準）', lic: 'Apache', map: '約 22', q: false },
 ];
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+// MediaPipe 在 iPhone Safari 會讓分頁連續當機（2026-12-18 實測），iPhone 預設不勾，且排在最後
+for (const c of C) if (c.fw === 'mp' && IOS) { c.q = false; c.iosCrash = true; }
+C.sort((a, b) => (a.fw === 'mp') - (b.fw === 'mp'));
 const fwLabel = c => c.fw === 'ort' ? `ONNX Runtime Web · ${c.ep === 'webgpu' ? 'WebGPU' : 'WASM'}` : c.fw === 'mp' ? `MediaPipe · ${c.delegate}` : `TF.js · ${c.be.toUpperCase()}`;
-$('cands').innerHTML = C.map(c => `<label class="chk"><input type="checkbox" value="${c.id}" ${c.q ? 'checked' : ''}><span><b>${esc(c.name)}</b><span class="tag ${c.lic === 'AGPL' ? 'agpl' : ''}">${c.lic}</span><br><span class="mut">${fwLabel(c)} · 輸入 ${c.S} · mAP ${c.map}</span></span></label>`).join('');
+$('cands').innerHTML = C.map(c => `<label class="chk"><input type="checkbox" value="${c.id}" ${c.q ? 'checked' : ''}><span><b>${esc(c.name)}</b><span class="tag ${c.lic === 'AGPL' ? 'agpl' : ''}">${c.lic}</span><br><span class="mut">${fwLabel(c)} · 輸入 ${c.S} · mAP ${c.map}${c.iosCrash ? ' · <b>iPhone 會當機，預設不測</b>' : ''}</span></span></label>`).join('');
 const setChecks = f => document.querySelectorAll('#cands input').forEach(i => i.checked = f(C.find(c => c.id === i.value)));
 $('selQuick').onclick = () => setChecks(c => c.q);
 $('selAll').onclick = () => setChecks(() => true);
@@ -463,7 +467,12 @@ if (S.rateRun) {
  else { $('rateCand').value = S.rateRun.id; setTimeout(runRate, 500); }
 }
 if (S.run) {
- if (S.run.current) { const c = C.find(x => x.id === S.run.current); R.bench[c.id] = { name: c.name, fw: fwLabel(c), error: CRASH }; S.run.current = null; S.run.idx++; save(); renderBench(); }
+ if (S.run.current) {
+  const c = C.find(x => x.id === S.run.current); R.bench[c.id] = { name: c.name, fw: fwLabel(c), error: CRASH }; S.run.current = null; S.run.idx++;
+  // 同一框架的其他項目大多也會當機，直接略過，避免 Safari 顯示「重複發生問題」後停止
+  if (c.fw === 'mp') { const rest = S.run.queue.slice(S.run.idx); S.run.queue = S.run.queue.slice(0, S.run.idx).concat(rest.filter(id => C.find(x => x.id === id).fw !== 'mp')); for (const id of rest) { const x = C.find(y => y.id === id); if (x.fw === 'mp') R.bench[id] = { name: x.name, fw: fwLabel(x), error: '略過（同框架前一項當機）' }; } }
+  save(); renderBench();
+ }
  if (S.run.idx < S.run.queue.length) { $('sumBench').className = 'sum run'; $('sumBench').textContent = '接續測試…'; setTimeout(runQueue, 800); }
  else { S.run = null; save(); finishBench(); }
 } else if (!S.rateRun) finishBench();
