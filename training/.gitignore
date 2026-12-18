@@ -1,0 +1,9 @@
+.venv/
+third_party/
+weights/
+work/
+data/
+YOLOX_outputs/
+__pycache__/
+*.onnx
+*.pth

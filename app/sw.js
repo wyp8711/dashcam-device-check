@@ -1,12 +1,12 @@
 // 離線快取：App 本體用 cache-first（版本號變更時整批更新），測速點資料用 network-first（失敗就用快取）。
-const VERSION = '2026-12-18.2';
+const VERSION = '2026-12-19.1';
 const AI_CACHE = 'dashcam-ai-v1'; // 辨識模型與執行檔（第一次使用時快取，與 App 版本無關）
 const APP_CACHE = `dashcam-app-${VERSION}`;
 const DATA_CACHE = 'dashcam-data';
 const DATA_URL = 'data/speedcams.json';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',
-  'js/main.js', 'js/recorder.js', 'js/storage.js', 'js/opfs-writer.js', 'js/speedcam.js', 'js/alerts.js', 'js/detect.js', 'js/detect-worker.js', 'js/vendor/mp4-muxer.mjs',
+  'js/main.js', 'js/recorder.js', 'js/storage.js', 'js/opfs-writer.js', 'js/speedcam.js', 'js/alerts.js', 'js/detect.js', 'js/detect-worker.js', 'js/fusion.js', 'js/collect.js', 'js/vendor/mp4-muxer.mjs',
 ];
 
 self.addEventListener('install', e => {

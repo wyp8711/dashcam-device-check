@@ -1,0 +1,19 @@
+# 訓練環境（Windows + NVIDIA RTX 50 系列）。PyTorch 請依 README 從官方 cu128 以上的索引安裝，不要用這個檔裝。
+# 授權：全部為 MIT / BSD / Apache-2.0，可商用（逐項查證見 LICENSES.md）。
+numpy
+opencv-python
+loguru
+tqdm
+thop
+ninja
+tabulate
+psutil
+tensorboard
+pycocotools
+onnx
+onnxruntime
+onnxslim
+pillow
+requests
+# 選用：開放詞彙偵測（OWLv2，Apache-2.0）做新類別的預標註
+transformers

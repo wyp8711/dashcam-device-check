@@ -1,7 +1,7 @@
 // 記錄區：OPFS（所有瀏覽器）或使用者選的單一資料夾（支援 showDirectoryPicker 的瀏覽器）。
-// 子資料夾 daily/ 放日常影像，event/ 放事故影像。檔名以時間開頭，排序即新舊順序。
+// 子資料夾 daily/ 放日常影像，event/ 放事故影像，dataset/ 放訓練資料畫面。檔名以時間開頭，排序即新舊順序。
 
-const KINDS = ['daily', 'event'];
+const KINDS = ['daily', 'event', 'dataset']; // dataset：行車中蒐集的訓練畫面（collect.js）
 
 // ---- 很小的 IndexedDB 鍵值表，用來記住使用者選的資料夾 ----
 function idb() {
@@ -35,7 +35,7 @@ export class Store {
     this.backend = 'opfs';
     this.root = null;
     this.dirs = {};
-    this.index = { daily: new Map(), event: new Map() }; // name -> size
+    this.index = { daily: new Map(), event: new Map(), dataset: new Map() }; // name -> size
     this.queue = Promise.resolve();
     this.worker = null;
   }

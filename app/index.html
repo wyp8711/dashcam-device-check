@@ -85,6 +85,7 @@ ul{padding-left:20px}
   <div class="controls">
     <button class="primary" id="btnRec">開始錄影</button>
     <button class="danger" id="btnEvt" disabled>事故錄影</button>
+    <button id="btnMark" hidden title="鍵盤 P 也可以">標記警車（P）</button>
   </div>
   <div class="msg" id="msg"></div>
   <div class="status" id="status"></div>
@@ -92,8 +93,9 @@ ul{padding-left:20px}
   <details id="secFiles">
     <summary>影片</summary>
     <div class="body">
-      <div class="tabs"><button data-kind="event" class="sel">事故影像</button><button data-kind="daily">日常影像</button></div>
+      <div class="tabs"><button data-kind="event" class="sel">事故影像</button><button data-kind="daily">日常影像</button><button data-kind="dataset">訓練資料</button></div>
       <div id="fileUsage" class="hint"></div>
+      <button id="btnExportDataset" hidden>全部匯出到資料夾</button>
       <table id="fileTable"></table>
     </div>
   </details>
@@ -117,8 +119,18 @@ ul{padding-left:20px}
       <h3>AI 辨識</h3>
       <label class="f">辨識 <select name="aiMode"><option value="auto">開啟（依裝置自動選模型）</option><option value="off">關閉</option></select></label>
       <label class="f">畫面顯示辨識框 <input name="aiBoxes" type="checkbox"></label>
-      <p class="hint">目前可辨識行人、汽車、機車、公車、貨車、自行車、紅綠燈（還不分燈號）。測速照相、警車、燈號與倒數秒數需要之後自行訓練的模型。第一次使用會下載約 10–60MB 的模型，之後可離線。</p>
+      <p class="hint">內建模型可辨識行人、汽車、機車、公車、貨車、自行車、紅綠燈（還不分燈號）。測速照相與警車需要匯入自訓模型（repo 的 training/ 資料夾）。第一次使用會下載約 10–60MB 的模型，之後可離線。</p>
       <p class="hint" id="aiInfo"></p>
+      <label class="f">自訓模型 <input id="customFile" type="file" accept=".onnx,.json" multiple></label>
+      <p class="hint" id="customInfo"></p>
+      <button id="btnRemoveModel" hidden>移除自訓模型</button>
+      <label class="f">實拍辨識提醒（警車、資料庫沒有的測速照相） <input name="visionAlerts" type="checkbox"></label>
+      <p class="hint">測速照相以 GPS 資料庫為主；畫面連續看到相機箱時，前方有資料庫測速點就標成「已目視確認」，沒有則提醒「疑似測速照相」（路邊有不少沒在執法的備用桿，所以只說疑似）。警車連續看到才提醒，90 秒內不重複。</p>
+
+      <h3>蒐集訓練資料</h3>
+      <label class="f">行車時蒐集 <input name="collect" type="checkbox"></label>
+      <label class="f">訓練資料配額（GB） <input name="datasetQuotaGB" type="number" min="0.1" step="0.1"></label>
+      <p class="hint">開啟後，錄影時會以鏡頭原始畫質另存 JPEG 到記錄區的 dataset/：接近資料庫測速點（前方 15–250 公尺）每 0.5 秒一張、模型看到測速照相或警車時每秒一張、每 30 秒一張一般畫面；看到警車時按「標記警車」或鍵盤 P，會存下前 3 秒與之後 2 秒。滿了就停止蒐集，不會刪除。</p>
 
       <h3>記錄區與容量</h3>
       <label class="f">記錄位置 <select name="storage"><option value="opfs">瀏覽器內部儲存</option><option value="dir">選擇資料夾（外接硬碟／記憶卡）</option></select></label>
@@ -145,7 +157,7 @@ ul{padding-left:20px}
       <ul>
         <li>網頁版只能在<b>前景、螢幕亮著</b>時錄影。切到其他 App 或鎖定螢幕會停止錄影並存檔，回到畫面後自動繼續。</li>
         <li>第一次開啟需要網路；之後可完全離線使用。測速點資料有網路時自動更新，離線時沿用上次的資料。</li>
-        <li>目前不錄聲音。AI 辨識目前只認得行人、車輛與紅綠燈；測速照相、警車、燈號與秒數會在之後加入。辨識結果不會寫進影片。</li>
+        <li>目前不錄聲音。內建 AI 辨識只認得行人、車輛與紅綠燈；測速照相與警車要匯入自訓模型；燈號與秒數之後加入。辨識結果不會寫進影片。</li>
         <li>iPhone 的網頁不能選擇資料夾，影片存在瀏覽器內部儲存；請定期在「影片」裡下載或分享出來。</li>
         <li>測速點資料來源：內政部警政署「測速執法設置點」（政府資料開放平臺 dataset 7320）。提醒僅供參考，請依現場標誌行駛。</li>
       </ul>

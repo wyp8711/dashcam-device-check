@@ -8,11 +8,47 @@
 const BASE = new URL('../ai/', import.meta.url).href;
 const SCORE = 0.35;
 
-// 只保留行車相關的類別（COCO 名稱 → 顯示名稱）
+// 只保留行車相關的類別（模型類別名稱 → 顯示名稱）。speed_camera、police_car 只有自訓模型（training/）才有。
 export const LABELS = {
   person: '行人', bicycle: '自行車', car: '汽車', motorcycle: '機車', bus: '公車', truck: '貨車',
-  'traffic light': '紅綠燈', 'stop sign': '停車標誌',
+  'traffic light': '紅綠燈', 'stop sign': '停車標誌', speed_camera: '測速照相', police_car: '警車',
 };
+
+// ---------- 自訓模型：使用者從檔案匯入，存在瀏覽器內部儲存（OPFS），離線可用 ----------
+// 需要兩個檔案：training/tools/export_onnx.py 輸出的 .onnx 與同名 .json（類別名稱、輸入尺寸）。
+const CUSTOM_DIR = 'ai-custom';
+async function customDir(create = false) {
+  const root = await navigator.storage.getDirectory();
+  return root.getDirectoryHandle(CUSTOM_DIR, { create });
+}
+export async function customModelInfo() {
+  try {
+    const d = await customDir();
+    const meta = JSON.parse(await (await (await d.getFileHandle('model.json')).getFile()).text());
+    const f = await (await d.getFileHandle('model.onnx')).getFile();
+    return { ...meta, bytes: f.size };
+  } catch { return null; }
+}
+export async function importCustomModel(files) {
+  const list = [...files];
+  const onnx = list.find(f => /\.onnx$/i.test(f.name)), json = list.find(f => /\.json$/i.test(f.name));
+  if (!onnx || !json) throw new Error('請同時選取 .onnx 與同名的 .json 兩個檔案');
+  const meta = JSON.parse(await json.text());
+  if (meta.format !== 'yolox' || !Array.isArray(meta.names) || !meta.size) throw new Error('.json 格式不對（需要 format、names、size）');
+  const d = await customDir(true);
+  for (const [name, blob] of [['model.onnx', onnx], ['model.json', new Blob([JSON.stringify({ ...meta, file: onnx.name, imported: new Date().toISOString() })])]]) {
+    const w = await (await d.getFileHandle(name, { create: true })).createWritable();
+    await w.write(blob); await w.close();
+  }
+  return customModelInfo();
+}
+export async function removeCustomModel() {
+  try { await (await navigator.storage.getDirectory()).removeEntry(CUSTOM_DIR, { recursive: true }); } catch { /* 沒有就算了 */ }
+}
+async function customModelBuffer() {
+  const d = await customDir();
+  return (await (await d.getFileHandle('model.onnx')).getFile()).arrayBuffer();
+}
 
 export const PROFILES = {
   'mp-effdet0-gpu': { name: 'EfficientDet-Lite0 · GPU', engine: 'mp', model: 'models/effdet0_fp16.tflite', hz: 5, boostHz: 5 },
@@ -31,10 +67,12 @@ export function pickProfile() {
 class OrtEngine {
   constructor(p) { this.p = p; this.seq = 0; this.wait = new Map(); }
   async init() {
+    let modelData = null;
+    if (this.p.custom) modelData = await customModelBuffer();
     this.w = new Worker(new URL('./detect-worker.js', import.meta.url), { type: 'module' });
     this.w.onmessage = e => { const { id, ok, r, error } = e.data; const h = this.wait.get(id); if (!h) return; this.wait.delete(id); ok ? h[0](r) : h[1](new Error(error)); };
     this.w.onerror = e => { for (const [, h] of this.wait) h[1](new Error(e.message || 'Worker 錯誤')); this.wait.clear(); };
-    this.info = await this.call('init', { base: BASE, ep: this.p.ep, model: this.p.model, size: this.p.size, score: SCORE });
+    this.info = await this.call('init', { base: BASE, ep: this.p.ep, model: this.p.model, modelData, names: this.p.names, size: this.p.size, score: SCORE }, modelData ? [modelData] : []);
   }
   call(type, data, transfer = []) {
     return new Promise((res, rej) => { const id = ++this.seq; this.wait.set(id, [res, rej]); this.w.postMessage({ id, type, data }, transfer); });
@@ -85,12 +123,33 @@ export class Detector extends EventTarget {
   }
   get profile() { return PROFILES[this.profileId]; }
 
-  async start(video, profileId = pickProfile()) {
+  get classes() { return this.profile?.names || null; }
+  hasClass(name) { return !!this.profile?.names?.includes(name); }
+
+  // useCustom：有匯入自訓模型時，用它取代 ONNX Runtime 的預設模型（同一個執行方式：WebGPU 或 WASM）
+  async start(video, profileId = pickProfile(), useCustom = true) {
     if (this.running) return;
     this.video = video; this.error = null;
+    const custom = useCustom ? await customModelInfo() : null;
+    if (custom && PROFILES[profileId].engine === 'ort') {
+      const base = PROFILES[profileId];
+      const c = { custom: true, size: custom.size, names: custom.names, model: null };
+      // 自訓模型 WebGPU 失敗時先改用同一個模型的 CPU（WASM）版，再不行才回到內建模型
+      PROFILES['custom-wasm'] = { ...PROFILES['ort-yolox-nano-wasm'], ...c, name: `${custom.name || '自訓模型'} · CPU`, fallback: profileId };
+      PROFILES.custom = base.ep === 'webgpu'
+        ? { ...base, ...c, name: `${custom.name || '自訓模型'} · GPU`, fallback: 'custom-wasm' }
+        : PROFILES['custom-wasm'];
+      profileId = 'custom';
+    }
+    this.fallbackNote = '';
     for (let id = profileId; id; id = PROFILES[id].fallback) {
       try { await this.#load(id); break; }
-      catch (e) { this.#close(); this.error = e; if (!PROFILES[id].fallback) throw e; }
+      catch (e) {
+        console.warn('辨識模型載入失敗', id, e);
+        this.#close(); this.error = e;
+        if (!PROFILES[id].fallback) throw e;
+        if (id.startsWith('custom') && !PROFILES[id].fallback?.startsWith('custom')) this.fallbackNote = `（自訓模型載入失敗：${e.message}，改用內建模型）`;
+      }
     }
     this.error = null;
     // 暖機並量測速度，決定實際可用的頻率上限
@@ -152,6 +211,6 @@ export class Detector extends EventTarget {
   summary() {
     if (!this.running) return this.error ? `辨識失敗：${this.error.message}` : '';
     const i = this.engine?.info;
-    return `${this.profile.name}${i?.threads > 1 ? ` ×${i.threads}` : ''} · ${this.hz.toFixed(1)} 次/秒 · ${Math.round(this.avgMs)} ms`;
+    return `${this.profile.name}${i?.threads > 1 ? ` ×${i.threads}` : ''} · ${this.hz.toFixed(1)} 次/秒 · ${Math.round(this.avgMs)} ms${this.fallbackNote || ''}`;
   }
 }
