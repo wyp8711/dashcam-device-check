@@ -48,7 +48,7 @@ ul{margin:4px 0;padding-inline-start:20px}
 <header><div class="wrap">
 <span class="tab">裝置能力檢測</span>
 <h1>這台裝置能當行車記錄器嗎？</h1>
-<p>依序按下面的按鈕，每一項會顯示結果。全部做完後按「複製報告」，把內容貼回對話即可。</p>
+<p>依序按下面的按鈕，每一項會顯示結果。全部做完後按「複製精簡報告」，把內容貼回對話即可（完整 JSON 太長可能貼不完整，可改用「下載 JSON」上傳檔案）。</p>
 <p class="mut">鏡頭、加速度、GPS 會跳出授權視窗，請按允許。測試時請保持螢幕亮著、不要切到其他 App。</p>
 <div class="row">
  <input type="text" id="devname" placeholder="裝置名稱，例如 iPhone 15 Pro" aria-label="裝置名稱">
@@ -67,8 +67,8 @@ ul{margin:4px 0;padding-inline-start:20px}
 <main><div class="wrap" id="sections"></div></main>
 
 <div id="report"><div class="wrap row">
- <button class="pri" id="copyJson">複製報告（JSON）</button>
- <button class="alt" id="copyText">複製文字摘要</button>
+ <button class="pri" id="copyText">複製精簡報告（建議）</button>
+ <button class="alt" id="copyJson">複製完整 JSON</button>
  <button class="alt" id="dl">下載 JSON</button>
  <span class="mut" id="copyMsg" role="status"></span>
 </div></div>
@@ -76,7 +76,7 @@ ul{margin:4px 0;padding-inline-start:20px}
 
 <script>
 {
-const VERSION = '2026-12-18.1';
+const VERSION = '2026-12-18.2';
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -607,7 +607,17 @@ $('runAI').addEventListener('click', e => run('ai', keepCamUI(testAI), e.current
 
 function textSummary() {
  refreshReport();
- return [`裝置：${R.deviceName || '(未填)'}`, `UA：${navigator.userAgent}`, ...SECTIONS.map(([id, t]) => `${t}：${R.sections[id]?.summary || '未執行'}`)].join('\n');
+ const S = R.sections, L = [`裝置：${R.deviceName || '(未填)'}`, `UA：${navigator.userAgent}`, `檢測頁版本：${VERSION}`];
+ for (const [id, t] of SECTIONS) L.push(`【${t}】${S[id]?.summary || '未執行'}`);
+ for (const c of S.camera?.cameras || []) {
+  const cap = c.capabilities ? `${c.capabilities.width?.max ?? '?'}x${c.capabilities.height?.max ?? '?'}@${c.capabilities.frameRate?.max ?? '?'}` : '?';
+  L.push(`鏡頭 ${c.label || c.facing}（上限 ${cap}）`);
+  for (const t of c.tests || []) L.push(`  ${t.target}: ${t.error ? '失敗 ' + t.error : `${t.width}x${t.height} 設定${t.settingsFps != null ? Math.round(t.settingsFps) : '?'} 實測${t.measuredFps ?? '?'}`}`);
+ }
+ const ai = S.ai?.backends; if (ai) for (const [b, v] of Object.entries(ai)) L.push(`AI ${b}: ${v.fps ? v.fps + ' FPS（' + v.avgMs + ' ms）' : (v.error || '不可用')}`);
+ const g = S.geolocation; if (g?.fixes?.length) L.push(`GPS 速度值：${[...new Set(g.fixes.map(f => f.speed))].slice(0, 5).join(', ')}`);
+ const wc = S.webcodecs?.video; if (wc) L.push('編碼不支援：' + (wc.filter(r => !r['prefer-hardware'] && !r['prefer-software']).map(r => r.label).join('、') || '無') + '；僅軟體：' + (wc.filter(r => !r['prefer-hardware'] && r['prefer-software']).map(r => r.label).join('、') || '無'));
+ return L.join('\n');
 }
 async function copy(text) {
  try { await navigator.clipboard.writeText(text); $('copyMsg').textContent = '已複製'; }
