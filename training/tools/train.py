@@ -1,10 +1,10 @@
-"""訓練 YOLOX-S 台灣行車版（82 類）。
+"""訓練 YOLOX 台灣行車版（82 類；模型大小由環境變數 TW_MODEL=s/tiny/nano 決定，預設 s）。
 
 和 YOLOX 官方 tools/train.py 用同一套模型、資料增強（Mosaic/MixUp）、學習率排程與 EMA，
 差別是這支同時支援 NVIDIA GPU（自動混合精度）和 CPU（官方版只能用 CUDA），並且每隔幾輪用驗證集
 算各類別 AP，以「新類別 AP50 平均 + 整體 AP」挑最好的權重存成 best_ckpt.pth。
 
-用法（筆電 GPU）：
+用法（桌機 GPU）：
   python tools/train.py --init work/yolox_s_82init.pth --batch 16 --out work/run1
 中斷後接續：
   python tools/train.py --resume work/run1/latest_ckpt.pth --batch 16 --out work/run1

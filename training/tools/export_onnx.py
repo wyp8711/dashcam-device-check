@@ -3,7 +3,7 @@
 輸出格式和 App 現有的 yolox_s.onnx 相同：輸入 [1,3,S,S]（BGR、0–255、灰邊補正方形），
 輸出 [1, N, 5+類別數] 未解碼（App 的 detect-worker.js 自己依 stride 8/16/32 解碼）。
 
-用法：
+用法（模型大小要和訓練時的 TW_MODEL 相同）：
   python tools/export_onnx.py --ckpt YOLOX_outputs/yolox_s_tw/best_ckpt.pth --out work/yolox_s_tw.onnx
   （--fp16 可輸出半精度版，檔案小一半；WebGPU 支援 f16 時較快，需在 App 實測）
 """
@@ -24,10 +24,10 @@ def main():
     ap.add_argument('--ckpt', required=True)
     ap.add_argument('--exp', default=os.path.join(os.path.dirname(HERE), 'tw_exp.py'))
     ap.add_argument('--out', required=True)
-    ap.add_argument('--size', type=int, default=640)
+    ap.add_argument('--size', type=int, default=0, help='預設用訓練設定的輸入尺寸')
     ap.add_argument('--opset', type=int, default=17)
     ap.add_argument('--fp16', action='store_true')
-    ap.add_argument('--name', default='YOLOX-S 台灣行車版')
+    ap.add_argument('--name', default='')
     a = ap.parse_args()
 
     from yolox.exp import get_exp
@@ -36,6 +36,8 @@ def main():
     sd = torch.load(a.ckpt, map_location='cpu', weights_only=False)
     model.load_state_dict(sd.get('model', sd))
     model.head.decode_in_inference = False
+    a.size = a.size or exp.test_size[0]
+    a.name = a.name or f'YOLOX-{exp.model_size.capitalize() if exp.model_size != "s" else "S"} 台灣行車版'
     x = torch.zeros(1, 3, a.size, a.size)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     torch.onnx.export(model, x, a.out, input_names=['images'], output_names=['output'], opset_version=a.opset, dynamo=False)

@@ -1,4 +1,4 @@
-# 一鍵建立訓練環境（Windows + NVIDIA 顯示卡）。在 training 資料夾裡用 PowerShell 執行：
+# 一鍵建立訓練環境（有 NVIDIA 顯示卡的 Windows 電腦，例如 YP 的桌機）。在 training 資料夾裡用 PowerShell 執行：
 #   powershell -ExecutionPolicy Bypass -File setup_windows.ps1
 # 需要先裝好：Python 3.11–3.13（python.org，安裝時勾選 Add to PATH）、Git、最新的 NVIDIA 驅動程式。
 $ErrorActionPreference = 'Stop'
@@ -24,14 +24,16 @@ if (-not (Test-Path third_party\YOLOX)) {
 }
 git -C third_party\YOLOX checkout $YoloxCommit
 
-Write-Host '4/5 下載 COCO 預訓練權重（YOLOX-S 當起點、YOLOX-X 當老師模型）'
+Write-Host '4/5 下載 COCO 預訓練權重（S／Tiny／Nano 當起點、YOLOX-X 當老師模型）'
 New-Item -ItemType Directory -Force weights | Out-Null
-foreach ($m in 'yolox_s', 'yolox_x') {
+foreach ($m in 'yolox_s', 'yolox_tiny', 'yolox_nano', 'yolox_x') {
   if (-not (Test-Path "weights\$m.pth")) {
     Invoke-WebRequest "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/$m.pth" -OutFile "weights\$m.pth"
   }
 }
-& $py tools\expand_head.py --src weights\yolox_s.pth --dst work\yolox_s_82init.pth
+foreach ($m in 'yolox_s', 'yolox_tiny', 'yolox_nano') {
+  & $py tools\expand_head.py --src "weights\$m.pth" --dst "work\${m}_82init.pth"
+}
 
 Write-Host '5/5 檢查 GPU'
 & $py -c "import torch; ok=torch.cuda.is_available(); print('CUDA 可用：', ok); print(torch.cuda.get_device_name(0) if ok else '找不到 GPU，訓練會非常慢'); print('PyTorch', torch.__version__)"

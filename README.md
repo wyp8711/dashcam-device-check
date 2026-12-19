@@ -13,6 +13,7 @@
 - Service Worker 快取整個 App，首次載入後可離線使用；Wake Lock 保持螢幕常亮。
 - AI 物件辨識（`app/js/detect.js`）：iPhone 用 MediaPipe EfficientDet-Lite0（GPU），Android 用 YOLOX-Nano（ONNX Runtime WASM 多執行緒，跑在 Worker），電腦用 YOLOX-S 640（ONNX Runtime WebGPU，沒有 WebGPU 時退回 YOLOX-Nano）。辨識頻率依裝置預設（iPhone 5、Android 2、電腦 10 次/秒），接近測速點時提高，推論變慢時自動降低。模型與執行檔放在 `app/ai/`，第一次使用時快取。內建模型只認得 COCO 的行人、車輛、紅綠燈等類別；設定裡可匯入自訓模型（`training/` 匯出的 .onnx + .json）加入測速照相與警車。
 - 實拍辨識與 GPS 測速點協同（`app/js/fusion.js`）：測速照相以資料庫為主，畫面連續看到時標「已目視確認」，資料庫沒有時提醒「疑似測速照相」；警車連續看到才提醒。
+- USB GPS（`app/js/serial-gps.js`）：筆電沒有 GPS 時，用 Web Serial 讀 USB GPS 接收器的 NMEA（電腦版 Chrome／Edge）。
 - 行車中蒐集訓練資料（`app/js/collect.js`）：接近測速點、模型看到新類別、手動標記警車（P 鍵）、每 30 秒一般畫面，以原始畫質存 JPEG＋標註 JSON 到記錄區的 `dataset/`。
 
 ## 第三方程式

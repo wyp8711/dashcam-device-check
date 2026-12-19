@@ -5,8 +5,9 @@ import { unlockAudio, notify, voiceInfo } from './alerts.js';
 import { Detector, LABELS, customModelInfo, importCustomModel, removeCustomModel } from './detect.js';
 import { VisionAlerts } from './fusion.js';
 import { Collector } from './collect.js';
+import { SerialGps } from './serial-gps.js';
 
-const VERSION = '2026-12-19.1';
+const VERSION = '2026-12-19.2';
 const $ = s => document.querySelector(s);
 const GB = 1024 ** 3;
 const fmtBytes = b => b >= GB ? (b / GB).toFixed(2) + ' GB' : (b / 1024 ** 2).toFixed(1) + ' MB';
@@ -16,9 +17,9 @@ const DEFAULTS = {
   cameraId: '', eventQuality: 'max', dailyWidth: 320, dailyFps: 15, segmentMinutes: 3, preSeconds: 10,
   eventPartMinutes: 1, gThreshold: 2, storage: 'opfs', dailyQuotaGB: 2, eventQuotaGB: 4,
   alertMode: 'voice', speedWarn: true, aiMode: 'auto', aiBoxes: true,
-  visionAlerts: true, collect: false, datasetQuotaGB: 2,
+  visionAlerts: true, collect: false, datasetQuotaGB: 2, gpsSource: 'browser', gpsBaud: 9600,
 };
-const NUMERIC = ['dailyWidth', 'dailyFps', 'segmentMinutes', 'preSeconds', 'gThreshold', 'dailyQuotaGB', 'eventQuotaGB', 'datasetQuotaGB'];
+const NUMERIC = ['gpsBaud', 'dailyWidth', 'dailyFps', 'segmentMinutes', 'preSeconds', 'gThreshold', 'dailyQuotaGB', 'eventQuotaGB', 'datasetQuotaGB'];
 let S = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('dashcam.settings') || '{}') };
 const derived = () => ({ ...S, dailyQuotaBytes: S.dailyQuotaGB * GB, eventQuotaBytes: S.eventQuotaGB * GB });
 function saveSettings() { localStorage.setItem('dashcam.settings', JSON.stringify(S)); }
@@ -50,10 +51,12 @@ form.addEventListener('change', async e => {
     showMsg('畫質相關的設定會在下次開始錄影時生效。');
   }
   if (el.name === 'aiMode' && rec.running) {
-    if (S.aiMode === 'off') detector.stop(); else startDetector();
+    detector.stop(); clearBoxes();
+    if (S.aiMode !== 'off') startDetector();
   }
   if (el.name === 'aiBoxes') clearBoxes();
   if (el.name === 'collect' || el.name === 'datasetQuotaGB') syncCollect();
+  if (el.name === 'gpsSource' || el.name === 'gpsBaud') restartGps();
   rec.settings = derived();
   refreshQuota();
 });
@@ -282,21 +285,47 @@ window.addEventListener('devicemotion', e => {
 const cams = new SpeedCams();
 const headingT = new HeadingTracker();
 let gpsWatch = null, ahead = null, lastSpeedWarn = 0;
-function startGps() {
+const serialGps = new SerialGps();
+function onFix(fix) {
+  const pos = { ...fix, t: Math.round(performance.now() * 1000) };
+  // 有些裝置不回報速度：用前一點推算
+  const prev = track.at(-1);
+  if ((pos.speed == null || Number.isNaN(pos.speed)) && prev && pos.t > prev.t) pos.speed = distance(prev, pos) / ((pos.t - prev.t) / 1e6);
+  pos.heading = headingT.update(pos);
+  gps = pos;
+  track.push(pos);
+  while (track.length && track[0].t < pos.t - 15 * 60e6) track.shift();
+  onPosition(pos);
+}
+serialGps.addEventListener('position', e => onFix(e.detail));
+serialGps.addEventListener('error', e => showMsg('USB GPS：' + e.detail.message, true));
+async function startGps() {
+  if (S.gpsSource === 'serial' && SerialGps.supported) {
+    if (serialGps.running) return;
+    try { await serialGps.start(S.gpsBaud); } catch (e) { showMsg('USB GPS 無法啟動，改用瀏覽器定位：' + e.message, true); }
+    if (serialGps.running) return;
+  }
   if (gpsWatch != null || !navigator.geolocation) return;
   gpsWatch = navigator.geolocation.watchPosition(p => {
     const c = p.coords;
-    const pos = { lat: c.latitude, lon: c.longitude, speed: c.speed, heading: c.heading, acc: c.accuracy, t: Math.round(performance.now() * 1000) };
-    // 有些裝置不回報速度：用前一點推算
-    const prev = track.at(-1);
-    if ((pos.speed == null || Number.isNaN(pos.speed)) && prev && pos.t > prev.t) pos.speed = distance(prev, pos) / ((pos.t - prev.t) / 1e6);
-    pos.heading = headingT.update(pos);
-    gps = pos;
-    track.push(pos);
-    while (track.length && track[0].t < pos.t - 15 * 60e6) track.shift();
-    onPosition(pos);
+    onFix({ lat: c.latitude, lon: c.longitude, speed: c.speed, heading: c.heading, acc: c.accuracy });
   }, err => showMsg('定位失敗：' + err.message, true), { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
 }
+async function restartGps() {
+  if (gpsWatch != null) { navigator.geolocation.clearWatch(gpsWatch); gpsWatch = null; }
+  await serialGps.stop();
+  if (rec.running) await startGps();
+}
+$('#btnSerialGps').addEventListener('click', async () => {
+  try {
+    await serialGps.stop();
+    await serialGps.pick();
+    S.gpsSource = 'serial'; saveSettings(); fillForm();
+    await serialGps.start(S.gpsBaud);
+    if (gpsWatch != null) { navigator.geolocation.clearWatch(gpsWatch); gpsWatch = null; }
+    showMsg('USB GPS 已連接，第一次定位可能要 30 秒到幾分鐘。');
+  } catch (e) { if (e.name !== 'NotFoundError') showMsg('連接失敗：' + e.message, true); }
+});
 function onPosition(pos) {
   if (!cams.cams.length) return;
   const r = cams.check(pos);
@@ -371,7 +400,7 @@ async function startDetector() {
   if (S.aiMode === 'off' || detector.running) return;
   $('#aiInfo').textContent = '載入辨識模型中…';
   try {
-    await detector.start(video);
+    await detector.start(video, S.aiMode === 'auto' ? undefined : S.aiMode);
     $('#aiInfo').textContent = `使用 ${detector.summary()}`;
   } catch (e) {
     $('#aiInfo').textContent = '辨識無法啟動：' + e.message;
@@ -434,7 +463,7 @@ setInterval(() => {
   if (detector.running || detector.error) parts.push(`辨識 <b>${detector.summary()}</b>`);
   if (collector.on) parts.push(`蒐集訓練資料 <b>${collector.count} 張${collector.full ? '（已滿）' : ''}</b>`);
   parts.push(`記錄區 <b>${store.backend === 'dir' ? '資料夾' : '內部'}</b>`);
-  parts.push(`GPS <b>${gps ? `±${Math.round(gps.acc)}m` : '未定位'}</b>`);
+  parts.push(`GPS <b>${gps ? `±${Math.round(gps.acc)}m` : '未定位'}</b>${serialGps.running ? `（USB：${serialGps.status}）` : ''}`);
   if (hasMotion) { parts.push(`加速度 <b>${lastG.toFixed(2)} g</b>（峰值 ${peakG.toFixed(2)}）`); }
   parts.push(`螢幕常亮 <b>${wakeLock && !wakeLock.released ? '是' : '否'}</b>`);
   $('#status').innerHTML = parts.join(' · ');
@@ -444,6 +473,10 @@ setInterval(() => {
 $('#version').textContent = `版本 ${VERSION}`;
 fillForm();
 showCustom();
+if (!SerialGps.supported) {
+  $('#btnSerialGps').disabled = true;
+  form.querySelector('[name=gpsSource] option[value=serial]').disabled = true;
+}
 $('#voiceHint').textContent = '';
 if (!('VideoEncoder' in window)) showMsg('這個瀏覽器不支援 WebCodecs，無法錄影。請更新瀏覽器。', true);
 openStore();

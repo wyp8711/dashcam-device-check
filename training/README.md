@@ -1,11 +1,13 @@
-# 訓練「測速照相」與「警車」辨識（YOLOX-S 台灣行車版）
+# 訓練「測速照相」與「警車」辨識（YOLOX 台灣行車版）
 
-目標：在電腦版目前用的 YOLOX-S 640（ONNX Runtime WebGPU）上，加入兩個類別：
+目標：在電腦版用的 YOLOX（ONNX Runtime Web）上，加入兩個類別：
 
 - `speed_camera`：固定式測速照相的相機箱（桿上或路側）
 - `police_car`：台灣警車（藍白塗裝、車頂警示燈；國道紅白「紅斑馬」也算）
 
-同時保留原本的行人、汽車、機車、公車、貨車、紅綠燈等 80 個 COCO 類別。新模型匯出成 ONNX 後，在 App 的「設定 → AI 辨識 → 自訓模型」匯入即可，不用改程式、不用重新部署。
+同時保留原本的行人、汽車、機車、公車、貨車、紅綠燈等 80 個 COCO 類別。
+
+**分工**：上路用的是筆電（ASUS UX3402V，Intel Iris Xe 內顯，沒有獨立 GPU），負責錄影、辨識、蒐集資料；訓練在有 NVIDIA 顯示卡的**桌機**上做。筆電蒐集的資料用隨身碟、外接硬碟或雲端硬碟搬到桌機。新模型匯出成 ONNX 後，在 App 的「設定 → AI 辨識 → 自訓模型」匯入即可，不用改程式、不用重新部署。
 
 所有資料、權重與工具的授權見 [LICENSES.md](LICENSES.md)（全部可商用，沒有 AGPL／NC）。
 
@@ -15,7 +17,7 @@
 
 ```
 ① App 開「行車時蒐集」開車 ─┐
-② （選用）外部資料          ├→ ③ 電腦預標註 → ④ /label/ 頁人工確認 → ⑤ 建資料集 → ⑥ 筆電 GPU 訓練
+② （選用）外部資料          ├→ ③ 電腦預標註 → ④ /label/ 頁人工確認 → ⑤ 建資料集 → ⑥ 桌機 GPU 訓練
                              ┘                                                         ↓
 ⑨ 用新模型繼續開車蒐集（模型看到的、漏掉的都會存下來）← ⑧ 匯入 App ← ⑦ 匯出 ONNX、評估
 ```
@@ -31,9 +33,9 @@
 
 ---
 
-## 0. 安裝訓練環境（筆電，一次就好）
+## 0. 安裝訓練環境（桌機，一次就好）
 
-需要：Windows 筆電（NVIDIA RTX 50 系列）、[Python 3.11–3.13](https://www.python.org/downloads/)（安裝時勾 *Add python.exe to PATH*）、[Git](https://git-scm.com/download/win)、最新 NVIDIA 驅動程式。
+需要：有 NVIDIA 顯示卡的 Windows 桌機（YP 的是 RTX 50 系列 Blackwell）、[Python 3.11–3.13](https://www.python.org/downloads/)（安裝時勾 *Add python.exe to PATH*）、[Git](https://git-scm.com/download/win)、最新 NVIDIA 驅動程式。
 
 ```powershell
 git clone https://github.com/wyp8711/dashcam-device-check.git C:\dashcam
@@ -55,16 +57,18 @@ cd C:\dashcam\training
 
 ---
 
-## 1. 用 App 蒐集資料（最重要）
+## 1. 用 App 蒐集資料（筆電，最重要）
 
 1. 筆電 Chrome 開 App：<https://wyp8711.github.io/dashcam-device-check/app/>
-2. 設定 → 記錄區與容量 → 記錄位置選「選擇資料夾」，指到例如 `C:\dashcam\training\data\app`（這樣畫面直接存進資料夾，不用再匯出）。
+2. **定位**：筆電沒有 GPS，Windows 只能用 Wi-Fi／IP 推估位置，開車時不準也沒有車速，「接近測速點」的畫面就抓不到。請接一個 USB GPS 接收器（輸出 NMEA 的，例如 u-blox 系列），設定 → 定位 → 「連接 USB GPS」。沒有的話，至少先用手機跑同一個 App 負責測速點提醒。
+3. 設定 → 記錄區與容量 → 記錄位置選「選擇資料夾」，指到例如外接硬碟的 `D:\dashcam-data`（畫面直接存進資料夾，之後整個資料夾的 `dataset` 搬到桌機的 `C:\dashcam\training\data\app`）。
 3. 設定 → 蒐集訓練資料 → 勾「行車時蒐集」，配額先設 5 GB。
 4. 照平常開車。App 會自動存：
    - **接近資料庫測速點**（前方 15–250 公尺）：每 0.5 秒一張 ← 測速照相的主要來源
    - **模型看到測速照相或警車**（匯入自訓模型後）：每秒一張 ← 找誤判、補漏
    - **每 30 秒一張一般畫面** ← 負樣本，降低誤報
-5. 看到警車時按畫面上的「標記警車」或鍵盤 **P**：存下前 3 秒與之後 2 秒。**請由乘客按，或停車時再按，駕駛不要操作筆電。**
+5. 筆電請接車充電源（USB-C PD 車充或逆變器），用電池跑時 CPU／內顯會降速。
+6. 看到警車時按畫面上的「標記警車」或鍵盤 **P**：存下前 3 秒與之後 2 秒。**請由乘客按，或停車時再按，駕駛不要操作筆電。**
 
 ### 拍攝建議（具體步驟）
 
@@ -132,17 +136,28 @@ python tools\build_coco.py data\app data\openimages_police data\coco_driving dat
 
 ---
 
-## 6. 訓練
+## 6. 訓練（桌機）
+
+先決定模型大小（依筆電上 `/models/` 比較頁的實測，見下方「筆電要先做的測試」）：
+
+| `TW_MODEL` | 輸入 | 適合 | 起始權重 |
+|---|---|---|---|
+| `s`（預設） | 640 | 筆電內顯跑 YOLOX-S 640 長時間 ≥ 15 FPS 時 | `work\yolox_s_82init.pth` |
+| `tiny` | 416（可用 `TW_SIZE=640`） | 介於中間 | `work\yolox_tiny_82init.pth` |
+| `nano` | 416 | 內顯太慢、或要給手機用 | `work\yolox_nano_82init.pth` |
+
+推論（未實測）：測速相機在遠處很小，輸入 640 比 416 更早看得到；所以只要速度夠，優先用 640。
 
 ```powershell
+$env:TW_MODEL = 's'          # 或 tiny / nano
 python tools\train.py --init work\yolox_s_82init.pth --batch 16 --out work\run1
 ```
 
 - 預設 60 輪，每 5 輪用驗證集算一次各類別 AP，最好的存成 `work\run1\best_ckpt.pth`，紀錄在 `train_log.txt`。
 - 中斷了可接續：`python tools\train.py --resume work\run1\latest_ckpt.pth --batch 16 --out work\run1`
 - 顯示卡記憶體不足（CUDA out of memory）就把 `--batch` 改 8。
-- 時間（推論，未在 YP 筆電實測）：5,000 張、60 輪，RTX 50 筆電約 1–3 小時。雲端 4 核 CPU 跑 224 張 30 輪約 35 分鐘（實測）。
-- 筆電訓練時請接電源、放在通風處。
+- 時間（推論，未在 YP 桌機實測）：5,000 張、60 輪，RTX 50 桌機約 1–2 小時。雲端 4 核 CPU 跑 224 張 30 輪約 35 分鐘（實測）。
+- 匯出時 `TW_MODEL` 要和訓練時相同。
 
 ---
 
@@ -171,9 +186,9 @@ python tools\evaluate.py --onnx work\yolox_s_tw.onnx --drive data\app   # 行車
 
 ---
 
-## 8. 匯入 App
+## 8. 匯入 App（筆電）
 
-App → 設定 → AI 辨識 → 自訓模型 → 同時選 `yolox_s_tw.onnx` 與 `yolox_s_tw.json`。下次開始錄影時生效，狀態列會顯示模型名稱。模型存在瀏覽器內部，離線可用；要換回內建模型按「移除自訓模型」。
+把 `.onnx` 和 `.json` 複製到筆電。App → 設定 → AI 辨識 → 自訓模型 → 同時選 `yolox_s_tw.onnx` 與 `yolox_s_tw.json`。下次開始錄影時生效，狀態列會顯示模型名稱。模型存在瀏覽器內部，離線可用；要換回內建模型按「移除自訓模型」。
 
 匯入後 App 的行為：
 
@@ -201,3 +216,14 @@ App → 設定 → AI 辨識 → 自訓模型 → 同時選 `yolox_s_tw.onnx` �
 | `../label/index.html` | 標註確認網頁 |
 
 標註檔格式（每張圖旁邊的同名 `.json`）見 `tools/common.py` 開頭的說明。
+
+---
+
+## 筆電要先做的測試（ASUS UX3402V）
+
+全部請**接上電源**、用 Chrome，C270 接好：
+
+1. 裝置檢測頁 <https://wyp8711.github.io/dashcam-device-check/>：之前那份筆電報告其實是桌機測的，請在筆電重跑一次，看 C270 實際幀率、兩路 H.264 編碼速度、儲存速度。
+2. 模型比較頁 <https://wyp8711.github.io/dashcam-device-check/models/>：測 YOLOX-S 640、YOLOX-Tiny、YOLOX-Nano 的 WebGPU 與 WASM，包含 3 分鐘長時間測試。把結果貼回來，用來決定 `TW_MODEL` 和 App 的辨識模型。
+3. App 開「錄影＋辨識」30 分鐘：看狀態列的「辨識 … 次/秒 · ms」有沒有越來越慢、有沒有掉格，筆電會不會過熱。
+4. 定位：在車上開 App，看狀態列「GPS ±?m」。如果是幾百公尺甚至幾公里，就表示是 Wi-Fi 定位，需要 USB GPS。
