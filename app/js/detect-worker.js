@@ -3,15 +3,16 @@
 // 這裡補灰邊成正方形（letterbox）、推論、解碼與 NMS，回傳以原畫面為基準的 0–1 座標。
 const COCO = ['person','bicycle','car','motorcycle','airplane','bus','train','truck','boat','traffic light','fire hydrant','stop sign','parking meter','bench','bird','cat','dog','horse','sheep','cow','elephant','bear','zebra','giraffe','backpack','umbrella','handbag','tie','suitcase','frisbee','skis','snowboard','sports ball','kite','baseball bat','baseball glove','skateboard','surfboard','tennis racket','bottle','wine glass','cup','fork','knife','spoon','bowl','banana','apple','sandwich','orange','broccoli','carrot','hot dog','pizza','donut','cake','chair','couch','potted plant','bed','dining table','toilet','tv','laptop','mouse','remote','keyboard','cell phone','microwave','oven','toaster','sink','refrigerator','book','clock','vase','scissors','teddy bear','hair drier','toothbrush'];
 
-let ort, sess, S, canvas, g, threshold = 0.35;
+let ort, sess, S, canvas, g, threshold = 0.35, names = COCO;
 
-async function init({ base, ep, model, size, score }) {
+async function init({ base, ep, model, modelData, names: n, size, score }) {
   const mod = await import(base + (ep === 'webgpu' ? 'ort/ort.webgpu.min.mjs' : 'ort/ort.wasm.min.mjs'));
   ort = mod.default?.InferenceSession ? mod.default : mod;
   ort.env.wasm.wasmPaths = base + 'ort/';
   ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1)) : 1;
   ort.env.logLevel = 'error';
-  sess = await ort.InferenceSession.create(base + model, { executionProviders: [ep], graphOptimizationLevel: 'all' });
+  names = n || COCO;
+  sess = await ort.InferenceSession.create(modelData ? new Uint8Array(modelData) : base + model, { executionProviders: [ep], graphOptimizationLevel: 'all' });
   S = size; threshold = score ?? threshold;
   canvas = new OffscreenCanvas(S, S);
   g = canvas.getContext('2d', { willReadFrequently: true });
@@ -42,22 +43,23 @@ async function frame({ bitmap }) {
   const out = await sess.run({ [sess.inputNames[0]]: new ort.Tensor('float32', x, [1, 3, S, S]) });
   const ms = performance.now() - t;
   const o = out[sess.outputNames[0]].data;
-  // YOLOX 輸出未解碼：依 stride 8/16/32 的格點還原
+  // YOLOX 輸出未解碼：依 stride 8/16/32 的格點還原。每格 5 + 類別數 個值（COCO 80 類或自訓 82 類）
+  const nc = names.length, D = 5 + nc;
   const res = []; let i = 0;
   for (const st of [8, 16, 32]) {
     const gs = S / st;
     for (let gy = 0; gy < gs; gy++) for (let gx = 0; gx < gs; gx++, i++) {
-      const b = i * 85, obj = o[b + 4];
+      const b = i * D, obj = o[b + 4];
       if (obj < threshold) continue;
       let best = 0, bc = 0;
-      for (let c = 0; c < 80; c++) { const v = o[b + 5 + c]; if (v > best) { best = v; bc = c; } }
+      for (let c = 0; c < nc; c++) { const v = o[b + 5 + c]; if (v > best) { best = v; bc = c; } }
       const s = obj * best;
       if (s < threshold) continue;
       const cx = (o[b] + gx) * st, cy = (o[b + 1] + gy) * st, bw = Math.exp(o[b + 2]) * st, bh = Math.exp(o[b + 3]) * st;
       res.push({ cls: bc, score: s, box: [(cx - bw / 2 - px) / w, (cy - bh / 2 - py) / h, bw / w, bh / h] });
     }
   }
-  return { ms, dets: nms(res).map(r => ({ label: COCO[r.cls], score: r.score, box: r.box })) };
+  return { ms, dets: nms(res).map(r => ({ label: names[r.cls], score: r.score, box: r.box })) };
 }
 
 self.onmessage = async e => {

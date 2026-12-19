@@ -2,9 +2,11 @@ import { Store, canPickFolder, storageEstimate } from './storage.js';
 import { Recorder, QUALITY } from './recorder.js';
 import { SpeedCams, HeadingTracker, distance } from './speedcam.js';
 import { unlockAudio, notify, voiceInfo } from './alerts.js';
-import { Detector, LABELS } from './detect.js';
+import { Detector, LABELS, customModelInfo, importCustomModel, removeCustomModel } from './detect.js';
+import { VisionAlerts } from './fusion.js';
+import { Collector } from './collect.js';
 
-const VERSION = '2026-12-18.2';
+const VERSION = '2026-12-19.1';
 const $ = s => document.querySelector(s);
 const GB = 1024 ** 3;
 const fmtBytes = b => b >= GB ? (b / GB).toFixed(2) + ' GB' : (b / 1024 ** 2).toFixed(1) + ' MB';
@@ -14,8 +16,9 @@ const DEFAULTS = {
   cameraId: '', eventQuality: 'max', dailyWidth: 320, dailyFps: 15, segmentMinutes: 3, preSeconds: 10,
   eventPartMinutes: 1, gThreshold: 2, storage: 'opfs', dailyQuotaGB: 2, eventQuotaGB: 4,
   alertMode: 'voice', speedWarn: true, aiMode: 'auto', aiBoxes: true,
+  visionAlerts: true, collect: false, datasetQuotaGB: 2,
 };
-const NUMERIC = ['dailyWidth', 'dailyFps', 'segmentMinutes', 'preSeconds', 'gThreshold', 'dailyQuotaGB', 'eventQuotaGB'];
+const NUMERIC = ['dailyWidth', 'dailyFps', 'segmentMinutes', 'preSeconds', 'gThreshold', 'dailyQuotaGB', 'eventQuotaGB', 'datasetQuotaGB'];
 let S = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('dashcam.settings') || '{}') };
 const derived = () => ({ ...S, dailyQuotaBytes: S.dailyQuotaGB * GB, eventQuotaBytes: S.eventQuotaGB * GB });
 function saveSettings() { localStorage.setItem('dashcam.settings', JSON.stringify(S)); }
@@ -50,6 +53,7 @@ form.addEventListener('change', async e => {
     if (S.aiMode === 'off') detector.stop(); else startDetector();
   }
   if (el.name === 'aiBoxes') clearBoxes();
+  if (el.name === 'collect' || el.name === 'datasetQuotaGB') syncCollect();
   rec.settings = derived();
   refreshQuota();
 });
@@ -104,7 +108,8 @@ document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click
 }));
 function renderFiles() {
   const list = store.list(fileKind);
-  const quota = fileKind === 'daily' ? S.dailyQuotaGB : S.eventQuotaGB;
+  const quota = fileKind === 'daily' ? S.dailyQuotaGB : fileKind === 'dataset' ? S.datasetQuotaGB : S.eventQuotaGB;
+  $('#btnExportDataset').hidden = fileKind !== 'dataset';
   const used = store.used(fileKind);
   $('#fileUsage').innerHTML = `${list.length} 個檔案，${fmtBytes(used)} / ${quota} GB<div class="bar"><i style="width:${Math.min(100, used / (quota * GB) * 100)}%"></i></div>`;
   const tb = $('#fileTable');
@@ -132,11 +137,26 @@ async function download(name) {
 }
 async function share(name) {
   const f = await store.file(fileKind, name);
-  const file = new File([f], name, { type: name.endsWith('.json') ? 'application/json' : 'video/mp4' });
+  const file = new File([f], name, { type: name.endsWith('.json') ? 'application/json' : name.endsWith('.jpg') ? 'image/jpeg' : 'video/mp4' });
   if (navigator.canShare({ files: [file] })) await navigator.share({ files: [file] }).catch(() => {});
   else showMsg('這個檔案不能用分享功能傳送，請改用下載。');
 }
 $('#secFiles').addEventListener('toggle', renderFiles);
+// 訓練資料一次匯出到使用者選的資料夾（記錄區是瀏覽器內部儲存時才需要；選資料夾模式下檔案本來就在 dataset/ 子資料夾）
+$('#btnExportDataset').addEventListener('click', async () => {
+  if (!window.showDirectoryPicker) { showMsg('這個瀏覽器不能選資料夾，請改用電腦版 Chrome／Edge。', true); return; }
+  try {
+    const dir = await window.showDirectoryPicker({ id: 'dashcam-dataset', mode: 'readwrite' });
+    const list = store.list('dataset');
+    let n = 0;
+    for (const f of list) {
+      const w = await (await dir.getFileHandle(f.name, { create: true })).createWritable();
+      await w.write(await store.file('dataset', f.name)); await w.close();
+      if (++n % 50 === 0) showMsg(`匯出中 ${n}/${list.length}…`);
+    }
+    showMsg(`已匯出 ${n} 個檔案到「${dir.name}」。確認後可在這裡刪除以釋放空間。`);
+  } catch (e) { if (e.name !== 'AbortError') showMsg('匯出失敗：' + e.message, true); }
+});
 
 // ---------- 錄影 ----------
 const video = $('#video');
@@ -193,6 +213,7 @@ async function startRecording(fromClick = true) {
     await rec.start(derived());
     await keepAwake();
     startDetector();
+    syncCollect();
     btn.textContent = '停止錄影'; btn.classList.add('on');
     $('#btnEvt').disabled = false;
     $('#hudRec').hidden = false;
@@ -203,7 +224,7 @@ async function startRecording(fromClick = true) {
   } finally { btn.disabled = false; }
 }
 async function stopRecording(auto = false) {
-  detector.stop(); clearBoxes();
+  detector.stop(); clearBoxes(); collector.stop(); syncCollect();
   await rec.stop();
   rec.closeCamera();
   try { await wakeLock?.release(); } catch { /* 忽略 */ }
@@ -308,6 +329,43 @@ $('#btnTestAlert').addEventListener('click', () => { unlockAudio(); notify(S.ale
 
 // ---------- AI 辨識 ----------
 const detector = new Detector();
+const vision = new VisionAlerts();
+const collector = new Collector(store, video);
+const freshDets = () => detector.last && Date.now() - detector.last.t < 600 ? detector.last.dets : [];
+
+// 行車中蒐集訓練資料
+function syncCollect() {
+  const want = S.collect && rec.running;
+  if (want && !collector.on) collector.start(S.datasetQuotaGB * GB, () => ({ gps, ahead, dets: freshDets() }));
+  if (!want && collector.on) collector.stop();
+  collector.quotaBytes = S.datasetQuotaGB * GB;
+  $('#btnMark').hidden = !want;
+}
+function markPolice() {
+  if (collector.markManual()) showMsg('已標記：存下前 3 秒與之後 2 秒的畫面，之後在標註頁把警車框起來。');
+}
+$('#btnMark').addEventListener('click', markPolice);
+window.addEventListener('keydown', e => {
+  if ((e.key === 'p' || e.key === 'P') && !e.target.closest?.('input,select,textarea')) markPolice();
+});
+
+// 自訓模型
+async function showCustom() {
+  const m = await customModelInfo();
+  $('#customInfo').textContent = m
+    ? `已匯入：${m.name || m.file}（${(m.bytes / 1e6).toFixed(1)} MB，${m.names.length} 類，輸入 ${m.size}）。電腦與 Android 會優先使用它。`
+    : '尚未匯入，使用內建模型（不含測速照相與警車）。';
+  $('#btnRemoveModel').hidden = !m;
+}
+$('#customFile').addEventListener('change', async e => {
+  try {
+    const m = await importCustomModel(e.target.files);
+    showMsg(`已匯入自訓模型：${m.name}，${m.names.length} 類。` + (rec.running ? '下次開始錄影時生效。' : ''));
+  } catch (err) { showMsg('匯入失敗：' + err.message, true); }
+  e.target.value = '';
+  showCustom();
+});
+$('#btnRemoveModel').addEventListener('click', async () => { await removeCustomModel(); showMsg('已移除自訓模型。'); showCustom(); });
 const aiCanvas = $('#aiCanvas'), aiG = aiCanvas.getContext('2d');
 async function startDetector() {
   if (S.aiMode === 'off' || detector.running) return;
@@ -323,6 +381,10 @@ async function startDetector() {
 function clearBoxes() { aiG.clearRect(0, 0, aiCanvas.width, aiCanvas.height); $('#hudAI').hidden = true; }
 detector.addEventListener('result', e => {
   const { dets } = e.detail;
+  if (S.visionAlerts && (detector.hasClass('speed_camera') || detector.hasClass('police_car'))) {
+    for (const a of vision.update(dets, { ahead, alerted: i => cams.alerted.has(i), gps })) { notify(S.alertMode, a.text); showMsg(a.text); }
+  }
+  collector.tick({ gps, ahead, dets });
   const count = {};
   for (const d of dets) count[LABELS[d.label]] = (count[LABELS[d.label]] || 0) + 1;
   const hud = $('#hudAI');
@@ -340,7 +402,7 @@ detector.addEventListener('result', e => {
   aiG.lineWidth = 2 * dpr; aiG.font = `${13 * dpr}px system-ui`; aiG.textBaseline = 'top';
   for (const d of dets) {
     const x = ox + d.box[0] * vw * k, y = oy + d.box[1] * vh * k, w = d.box[2] * vw * k, h = d.box[3] * vh * k;
-    aiG.strokeStyle = d.label === 'person' ? '#ffb020' : d.label === 'traffic light' ? '#3ecf8e' : '#4da3ff';
+    aiG.strokeStyle = d.label === 'person' ? '#ffb020' : d.label === 'traffic light' ? '#3ecf8e' : d.label === 'speed_camera' ? '#ff4d6d' : d.label === 'police_car' ? '#c77dff' : '#4da3ff';
     aiG.strokeRect(x, y, w, h);
     const t = `${LABELS[d.label]} ${Math.round(d.score * 100)}%`;
     aiG.fillStyle = 'rgba(0,0,0,.6)'; aiG.fillRect(x, y, aiG.measureText(t).width + 6 * dpr, 17 * dpr);
@@ -356,7 +418,7 @@ setInterval(() => {
   const hc = $('#hudCam');
   if (ahead && ahead.distance < 1000) {
     hc.hidden = false;
-    hc.textContent = `測速 ${Math.round(ahead.distance)} m${ahead.cam.limit ? ` · 限 ${ahead.cam.limit}` : ''}`;
+    hc.textContent = `測速 ${Math.round(ahead.distance)} m${ahead.cam.limit ? ` · 限 ${ahead.cam.limit}` : ''}${vision.isConfirmed(ahead.cam.i) ? ' · 已目視確認' : ''}`;
     hc.classList.toggle('over', !!ahead.cam.limit && (gps?.speed ?? 0) * 3.6 > ahead.cam.limit);
   } else hc.hidden = true;
   const st = rec.stats();
@@ -370,6 +432,7 @@ setInterval(() => {
     $('#hudInfo').textContent = st.event ? `事故 ${Math.round(st.event.seconds)}s` : `緩衝 ${st.buffered.toFixed(0)}s`;
   } else $('#hudInfo').textContent = '';
   if (detector.running || detector.error) parts.push(`辨識 <b>${detector.summary()}</b>`);
+  if (collector.on) parts.push(`蒐集訓練資料 <b>${collector.count} 張${collector.full ? '（已滿）' : ''}</b>`);
   parts.push(`記錄區 <b>${store.backend === 'dir' ? '資料夾' : '內部'}</b>`);
   parts.push(`GPS <b>${gps ? `±${Math.round(gps.acc)}m` : '未定位'}</b>`);
   if (hasMotion) { parts.push(`加速度 <b>${lastG.toFixed(2)} g</b>（峰值 ${peakG.toFixed(2)}）`); }
@@ -380,6 +443,7 @@ setInterval(() => {
 // ---------- 啟動 ----------
 $('#version').textContent = `版本 ${VERSION}`;
 fillForm();
+showCustom();
 $('#voiceHint').textContent = '';
 if (!('VideoEncoder' in window)) showMsg('這個瀏覽器不支援 WebCodecs，無法錄影。請更新瀏覽器。', true);
 openStore();

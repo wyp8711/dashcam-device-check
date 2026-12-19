@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>行車記錄器 · 訓練資料標註</title>
+<style>
+:root{--bg:#0f1216;--panel:#181d23;--line:#2a323c;--fg:#e8edf2;--mut:#93a1b0;--acc:#4da3ff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,"Noto Sans TC",sans-serif;display:flex;flex-direction:column;height:100vh}
+header{display:flex;gap:8px;align-items:center;padding:8px 10px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+header h1{font-size:16px;margin:0 8px 0 0}
+button,select{background:#232a33;color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:5px 10px;font:inherit;cursor:pointer}
+button.primary{background:var(--acc);border-color:var(--acc);color:#001428}
+button.sel{outline:2px solid var(--acc)}
+.wrap{flex:1;display:flex;min-height:0}
+.stage{flex:1;position:relative;min-width:0;display:flex;align-items:center;justify-content:center;background:#000}
+canvas{max-width:100%;max-height:100%;cursor:crosshair}
+aside{width:300px;border-left:1px solid var(--line);padding:10px;overflow:auto;background:var(--panel)}
+aside h3{font-size:13px;color:var(--mut);margin:12px 0 4px}
+.box{display:flex;gap:6px;align-items:center;padding:3px 4px;border-radius:4px;cursor:pointer}
+.box.sel{background:#2a3644}
+.box i{width:10px;height:10px;border-radius:2px;flex:none}
+.box small{color:var(--mut);margin-left:auto}
+.mut{color:var(--mut)}
+kbd{background:#262d36;border:1px solid var(--line);border-radius:3px;padding:0 4px;font-size:12px}
+#intro{max-width:720px;margin:40px auto;padding:0 16px}
+.badge{display:inline-block;padding:0 6px;border-radius:4px;background:#2a3644;font-size:12px}
+.ok{background:#1f5f3a}
+</style>
+</head>
+<body>
+<header>
+  <h1>訓練資料標註</h1>
+  <button class="primary" id="btnOpen">開啟資料夾</button>
+  <select id="filter">
+    <option value="todo">未確認</option>
+    <option value="cand">未確認且有候選框</option>
+    <option value="speedcam">接近測速點的畫面</option>
+    <option value="manual">手動標記（警車）</option>
+    <option value="all">全部</option>
+    <option value="done">已確認</option>
+  </select>
+  <span id="pos" class="mut"></span>
+  <span style="margin-left:auto" class="mut">新框類別：</span>
+  <button id="cls1" class="sel">1 測速照相</button>
+  <button id="cls2">2 警車</button>
+</header>
+<div class="wrap" id="work" hidden>
+  <div class="stage"><canvas id="cv"></canvas></div>
+  <aside>
+    <div><span id="state" class="badge"></span> <span id="fname" class="mut"></span></div>
+    <h3>這張圖的框</h3>
+    <div id="boxes"></div>
+    <h3>資訊</h3>
+    <div id="meta" class="mut"></div>
+    <h3>操作</h3>
+    <div class="mut">
+      拖曳畫新框（類別看右上）<br>
+      點框選取，<kbd>Del</kbd> 刪除，<kbd>1</kbd>/<kbd>2</kbd> 改類別<br>
+      <kbd>A</kbd> 接受所有候選框（測速照相、警車）<br>
+      <kbd>Enter</kbd> 或 <kbd>→</kbd>：確認這張並到下一張<br>
+      <kbd>←</kbd> 上一張，<kbd>S</kbd> 跳過（不確認）<br>
+      <kbd>H</kbd> 隱藏／顯示其他類別（行人、汽車…）
+    </div>
+    <h3>確認的意思</h3>
+    <div class="mut">這張圖裡<b>所有</b>看得到的測速照相相機箱與警車都已經框好；沒有就是沒有（會當成負樣本，教模型不要亂報）。虛線框是電腦的候選，按 <kbd>A</kbd> 或點選後按類別鍵才會變成實線的人工框。行人、汽車等其他類別由電腦自動標，不用改。</div>
+  </aside>
+</div>
+<div id="intro">
+  <p>這個頁面用來確認「測速照相」與「警車」的框，資料全部留在你的電腦，不會上傳。</p>
+  <ol>
+    <li>用電腦版 Chrome 或 Edge 開啟（需要「選擇資料夾」功能）。</li>
+    <li>按「開啟資料夾」，選 App 匯出的訓練資料資料夾，或 <code>training/data</code> 底下任何放了「圖片＋同名 .json」的資料夾（會包含子資料夾）。</li>
+    <li>先跑過 <code>training/tools/prelabel.py</code>，畫面上會有電腦的候選框（虛線），確認比從零開始畫快很多。</li>
+    <li>每張確認後會直接寫回同名的 .json（<code>reviewed: true</code>）。</li>
+  </ol>
+  <p class="mut">需要資料夾的「讀寫」權限才能存檔。</p>
+</div>
+<script type="module">
+const NEW = { speed_camera: ['測速照相', '#ff4d6d'], police_car: ['警車', '#c77dff'] };
+const OTHER_COLOR = '#4da3ff';
+const ZH = { person: '行人', bicycle: '自行車', car: '汽車', motorcycle: '機車', bus: '公車', truck: '貨車', 'traffic light': '紅綠燈', 'stop sign': '停車標誌' };
+const $ = s => document.querySelector(s);
+const cv = $('#cv'), g = cv.getContext('2d');
+let items = [], view = [], idx = 0, cur = null, img = null, sel = -1, newCls = 'speed_camera', showOther = true, drag = null;
+
+$('#btnOpen').onclick = async () => {
+  if (!window.showDirectoryPicker) { alert('這個瀏覽器不能選資料夾，請用電腦版 Chrome 或 Edge。'); return; }
+  const dir = await window.showDirectoryPicker({ id: 'dashcam-label', mode: 'readwrite' });
+  items = [];
+  await walk(dir, '');
+  items.sort((a, b) => a.path.localeCompare(b.path));
+  $('#intro').hidden = true; $('#work').hidden = false;
+  await applyFilter();
+};
+async function walk(dir, prefix) {
+  const files = new Map();
+  for await (const [name, h] of dir.entries()) {
+    if (h.kind === 'directory') { if (!name.startsWith('.')) await walk(h, prefix + name + '/'); continue; }
+    files.set(name, h);
+  }
+  for (const [name, h] of files) {
+    const m = name.match(/^(.*)\.(jpe?g|png|webp)$/i);
+    if (!m) continue;
+    items.push({ path: prefix + name, img: h, json: files.get(m[1] + '.json') || null, dir, base: m[1], lab: null });
+  }
+}
+async function readLab(it) {
+  if (it.lab) return it.lab;
+  try { it.lab = it.json ? JSON.parse(await (await it.json.getFile()).text()) : null; } catch { it.lab = null; }
+  it.lab ??= { boxes: [], reviewed: false, meta: {} };
+  it.lab.boxes ??= [];
+  return it.lab;
+}
+async function applyFilter() {
+  const f = $('#filter').value;
+  view = [];
+  for (const it of items) {
+    const l = await readLab(it);
+    const cand = l.boxes.some(b => NEW[b.cls] && b.src !== 'human');
+    const ok = f === 'all' || (f === 'done' ? l.reviewed : !l.reviewed && (f === 'todo' || (f === 'cand' && cand) || (f === 'speedcam' && l.meta?.reason === 'speedcam') || (f === 'manual' && l.meta?.reason === 'manual')));
+    if (ok) view.push(it);
+  }
+  idx = 0;
+  await show();
+}
+$('#filter').onchange = applyFilter;
+
+async function show() {
+  sel = -1;
+  if (!view.length) { $('#pos').textContent = '這個篩選沒有圖片'; g.clearRect(0, 0, cv.width, cv.height); $('#boxes').innerHTML = ''; return; }
+  idx = Math.max(0, Math.min(idx, view.length - 1));
+  cur = view[idx];
+  const lab = await readLab(cur);
+  img = await createImageBitmap(await cur.img.getFile());
+  cv.width = img.width; cv.height = img.height;
+  lab.w = img.width; lab.h = img.height;
+  $('#pos').textContent = `${idx + 1} / ${view.length}（全部 ${items.length}）`;
+  $('#fname').textContent = cur.path;
+  draw(); side();
+}
+function draw() {
+  if (!img) return;
+  g.drawImage(img, 0, 0);
+  const lw = Math.max(2, img.width / 500);
+  cur.lab.boxes.forEach((b, i) => {
+    const isNew = !!NEW[b.cls];
+    if (!isNew && !showOther) return;
+    const [x, y, w, h] = b.box;
+    g.lineWidth = i === sel ? lw * 2 : lw;
+    g.strokeStyle = isNew ? NEW[b.cls][1] : OTHER_COLOR;
+    g.setLineDash(b.src === 'human' || !isNew ? [] : [lw * 4, lw * 3]);
+    g.globalAlpha = isNew ? 1 : 0.5;
+    g.strokeRect(x, y, w, h);
+    g.globalAlpha = 1;
+    if (isNew) {
+      g.font = `${Math.round(lw * 8)}px system-ui`; g.fillStyle = NEW[b.cls][1];
+      g.fillText(NEW[b.cls][0] + (b.src !== 'human' && b.score != null ? ` ${Math.round(b.score * 100)}%` : ''), x, Math.max(lw * 8, y - lw * 2));
+    }
+  });
+  g.setLineDash([]);
+  if (drag?.box) { g.strokeStyle = NEW[newCls][1]; g.lineWidth = lw; g.strokeRect(...drag.box); }
+}
+function side() {
+  const lab = cur.lab;
+  const st = $('#state');
+  st.textContent = lab.reviewed ? '已確認' : '未確認'; st.className = 'badge' + (lab.reviewed ? ' ok' : '');
+  const el = $('#boxes'); el.innerHTML = '';
+  lab.boxes.forEach((b, i) => {
+    if (!NEW[b.cls] && !showOther) return;
+    const d = document.createElement('div');
+    d.className = 'box' + (i === sel ? ' sel' : '');
+    const c = document.createElement('i'); c.style.background = NEW[b.cls]?.[1] || OTHER_COLOR;
+    const t = document.createElement('span'); t.textContent = NEW[b.cls]?.[0] || ZH[b.cls] || b.cls;
+    const s = document.createElement('small'); s.textContent = b.src === 'human' ? '人工' : `${{ teacher: '老師模型', owl: 'OWLv2', app: 'App', heuristic: '推測' }[b.src] || b.src}${b.score != null ? ' ' + Math.round(b.score * 100) + '%' : ''}`;
+    d.append(c, t, s);
+    d.onclick = () => { sel = i; draw(); side(); };
+    el.append(d);
+  });
+  const m = lab.meta || {};
+  const lines = [];
+  if (m.reason) lines.push(`原因：${{ speedcam: '接近測速點', vision: '模型看到', manual: '手動標記', random: '一般畫面' }[m.reason] || m.reason}`);
+  if (m.time) lines.push(`時間：${new Date(m.time).toLocaleString('zh-TW')}`);
+  if (m.kmh != null) lines.push(`車速：${m.kmh} km/h`);
+  if (m.cam) lines.push(`前方測速點：${m.cam.dist} 公尺${m.cam.limit ? `，速限 ${m.cam.limit}` : ''}<br>${esc(m.cam.addr || '')}`);
+  if (m.source) lines.push(`來源：${esc(m.source)}${m.license ? `（${esc(m.license.replace('https://creativecommons.org/licenses/', 'CC ').replace(/\/$/, ''))}）` : ''}`);
+  if (m.author) lines.push(`作者：${esc(m.author)}`);
+  $('#meta').innerHTML = lines.join('<br>') || '無';
+}
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+async function save(reviewed) {
+  const lab = cur.lab;
+  if (reviewed) {
+    // 確認時，未被接受的新類別候選框視為錯誤，刪掉
+    lab.boxes = lab.boxes.filter(b => !NEW[b.cls] || b.src === 'human');
+    lab.reviewed = true;
+  }
+  const h = cur.json || await cur.dir.getFileHandle(cur.base + '.json', { create: true });
+  cur.json = h;
+  const w = await h.createWritable();
+  await w.write(JSON.stringify(lab, null, 1)); await w.close();
+}
+async function next(step, reviewed) {
+  if (!cur) return;
+  try { if (reviewed) await save(true); } catch (e) { alert('存檔失敗：' + e.message); return; }
+  idx += step; await show();
+}
+
+function pt(e) {
+  const r = cv.getBoundingClientRect();
+  return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height];
+}
+cv.onpointerdown = e => { if (!cur) return; drag = { p: pt(e) }; cv.setPointerCapture(e.pointerId); };
+cv.onpointermove = e => {
+  if (!drag) return;
+  const [x, y] = pt(e), [x0, y0] = drag.p;
+  drag.box = [Math.min(x, x0), Math.min(y, y0), Math.abs(x - x0), Math.abs(y - y0)];
+  draw();
+};
+cv.onpointerup = e => {
+  if (!drag) return;
+  const b = drag.box; drag = null;
+  if (b && b[2] > 4 && b[3] > 4) {
+    cur.lab.boxes.push({ cls: newCls, box: b.map(v => Math.round(v * 10) / 10), src: 'human' });
+    sel = cur.lab.boxes.length - 1;
+    save(false).catch(() => {});
+  } else {
+    // 點一下：選取點到的最小框
+    const [x, y] = pt(e);
+    let best = -1, area = Infinity;
+    cur.lab.boxes.forEach((bb, i) => {
+      if (!NEW[bb.cls] && !showOther) return;
+      const [bx, by, bw, bh] = bb.box;
+      if (x >= bx && x <= bx + bw && y >= by && y <= by + bh && bw * bh < area) { best = i; area = bw * bh; }
+    });
+    sel = best;
+  }
+  draw(); side();
+};
+function setCls(c) {
+  newCls = c;
+  $('#cls1').classList.toggle('sel', c === 'speed_camera'); $('#cls2').classList.toggle('sel', c === 'police_car');
+  if (sel >= 0 && cur) {
+    const b = cur.lab.boxes[sel];
+    b.cls = c; b.src = 'human'; delete b.score;
+    // 汽車框改成警車時，把重疊的同一台車的汽車框移除
+    if (c === 'police_car') cur.lab.boxes = cur.lab.boxes.filter(o => o === b || !['car', 'truck', 'bus'].includes(o.cls) || iou(o.box, b.box) < 0.6);
+    sel = cur.lab.boxes.indexOf(b);
+    draw(); side();
+  }
+}
+function iou(a, b) {
+  const x1 = Math.max(a[0], b[0]), y1 = Math.max(a[1], b[1]), x2 = Math.min(a[0] + a[2], b[0] + b[2]), y2 = Math.min(a[1] + a[3], b[1] + b[3]);
+  const i = Math.max(0, x2 - x1) * Math.max(0, y2 - y1);
+  return i / (a[2] * a[3] + b[2] * b[3] - i + 1e-9);
+}
+$('#cls1').onclick = () => setCls('speed_camera');
+$('#cls2').onclick = () => setCls('police_car');
+window.addEventListener('keydown', e => {
+  if (!cur || e.target.tagName === 'SELECT') return;
+  const k = e.key;
+  if (k === '1') setCls('speed_camera');
+  else if (k === '2') setCls('police_car');
+  else if (k === 'Delete' || k === 'Backspace') { if (sel >= 0) { cur.lab.boxes.splice(sel, 1); sel = -1; draw(); side(); } e.preventDefault(); }
+  else if (k === 'a' || k === 'A') {
+    for (const b of cur.lab.boxes) if (NEW[b.cls] && b.src !== 'human') { b.src = 'human'; delete b.score; }
+    const pol = cur.lab.boxes.filter(b => b.cls === 'police_car');
+    cur.lab.boxes = cur.lab.boxes.filter(o => !['car', 'truck', 'bus'].includes(o.cls) || !pol.some(p => iou(o.box, p.box) > 0.6));
+    draw(); side();
+  }
+  else if (k === 'Enter' || k === 'ArrowRight') next(1, true);
+  else if (k === 'ArrowLeft') next(-1, false);
+  else if (k === 's' || k === 'S') next(1, false);
+  else if (k === 'h' || k === 'H') { showOther = !showOther; sel = -1; draw(); side(); }
+});
+</script>
+</body>
+</html>
