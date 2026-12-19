@@ -117,7 +117,8 @@ ul{padding-left:20px}
       <p class="hint" id="motionHint">需要手機的加速度感測器；電腦沒有，只能手動觸發。</p>
 
       <h3>AI 辨識</h3>
-      <label class="f">辨識 <select name="aiMode"><option value="auto">開啟（依裝置自動選模型）</option><option value="off">關閉</option></select></label>
+      <label class="f">辨識 <select name="aiMode"><option value="auto">開啟（依裝置自動選模型）</option><option value="ort-yolox-s-webgpu">YOLOX-S 640 · GPU（桌機、獨顯筆電）</option><option value="ort-yolox-nano-webgpu">YOLOX-Nano 416 · GPU（內顯筆電）</option><option value="ort-yolox-nano-wasm">YOLOX-Nano 416 · CPU</option><option value="off">關閉</option></select></label>
+      <p class="hint">「自動」在電腦上會用 YOLOX-S 640 GPU；內顯筆電（例如 Intel Iris Xe）若狀態列的辨識頻率常低於每秒 5 次，可改選 YOLOX-Nano。匯入的自訓模型會沿用所選的 GPU／CPU 方式。</p>
       <label class="f">畫面顯示辨識框 <input name="aiBoxes" type="checkbox"></label>
       <p class="hint">內建模型可辨識行人、汽車、機車、公車、貨車、自行車、紅綠燈（還不分燈號）。測速照相與警車需要匯入自訓模型（repo 的 training/ 資料夾）。第一次使用會下載約 10–60MB 的模型，之後可離線。</p>
       <p class="hint" id="aiInfo"></p>
@@ -140,6 +141,12 @@ ul{padding-left:20px}
       <label class="f">事故影像配額（GB） <input name="eventQuotaGB" type="number" min="0.1" step="0.1"></label>
       <p class="hint">日常影像滿了會從最舊的開始刪除（循環錄影）；事故影像不會被自動刪除，配額滿了就停止事故錄影。</p>
       <div id="quotaInfo" class="hint"></div>
+
+      <h3>定位</h3>
+      <label class="f">定位來源 <select name="gpsSource"><option value="browser">瀏覽器（手機 GPS；筆電通常只有 Wi-Fi 定位）</option><option value="serial">USB GPS 接收器（NMEA）</option></select></label>
+      <label class="f">USB GPS 傳輸速率 <select name="gpsBaud"><option>4800</option><option>9600</option><option>38400</option><option>115200</option></select></label>
+      <button id="btnSerialGps">連接 USB GPS</button>
+      <p class="hint">筆電沒有 GPS 時，Windows 只能用 Wi-Fi／IP 推估位置，開車時不準、也沒有車速，測速點提醒會失效。可接一個 USB GPS 接收器（輸出 NMEA，例如 u-blox 系列，多數預設 9600），按「連接 USB GPS」選它的序列埠。需要電腦版 Chrome 或 Edge。</p>
 
       <h3>測速照相提醒</h3>
       <label class="f">提醒方式 <select name="alertMode"><option value="voice">語音</option><option value="beep">提示音</option><option value="off">關閉</option></select></label>

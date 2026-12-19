@@ -53,6 +53,7 @@ async function customModelBuffer() {
 export const PROFILES = {
   'mp-effdet0-gpu': { name: 'EfficientDet-Lite0 · GPU', engine: 'mp', model: 'models/effdet0_fp16.tflite', hz: 5, boostHz: 5 },
   'ort-yolox-nano-wasm': { name: 'YOLOX-Nano · CPU', engine: 'ort', ep: 'wasm', model: 'models/yolox_nano.onnx', size: 416, hz: 2, boostHz: 5 },
+  'ort-yolox-nano-webgpu': { name: 'YOLOX-Nano · GPU', engine: 'ort', ep: 'webgpu', model: 'models/yolox_nano.onnx', size: 416, hz: 10, boostHz: 10, fallback: 'ort-yolox-nano-wasm' },
   'ort-yolox-s-webgpu': { name: 'YOLOX-S · GPU', engine: 'ort', ep: 'webgpu', model: 'models/yolox_s.onnx', size: 640, hz: 10, boostHz: 10, fallback: 'ort-yolox-nano-wasm' },
 };
 
