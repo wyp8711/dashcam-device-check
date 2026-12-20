@@ -6,7 +6,7 @@ const DATA_CACHE = 'dashcam-data';
 const DATA_URL = 'data/speedcams.json';
 const SHELL = [
   './', 'index.html', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',
-  'js/main.js', 'js/recorder.js', 'js/storage.js', 'js/opfs-writer.js', 'js/speedcam.js', 'js/alerts.js', 'js/detect.js', 'js/detect-worker.js', 'js/fusion.js', 'js/collect.js', 'js/serial-gps.js', 'js/phone-link.js', 'js/zip.js', 'js/sensor-log.js', 'js/vendor/mp4-muxer.mjs',
+  'js/main.js', 'js/recorder.js', 'js/storage.js', 'js/opfs-writer.js', 'js/speedcam.js', 'js/alerts.js', 'js/detect.js', 'js/detect-worker.js', 'js/fusion.js', 'js/collect.js', 'js/serial-gps.js', 'js/phone-link.js', 'js/zip.js', 'js/sensor-log.js', 'js/traffic-light.js', 'js/vendor/mp4-muxer.mjs',
 ];
 
 self.addEventListener('install', e => {

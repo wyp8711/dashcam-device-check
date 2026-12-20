@@ -27,6 +27,8 @@ video{width:100%;height:100%;object-fit:contain;display:block}
 .speed small{font-size:14px;font-weight:400}
 .cam{background:var(--amber);color:#111;font-weight:700;border-radius:8px;padding:6px 10px;font-size:18px}
 .cam.over{background:var(--red);color:#fff}
+.light{border-radius:8px;padding:6px 10px;font-size:18px;font-weight:700;background:rgba(0,0,0,.7);border:3px solid currentColor}
+.light.red{color:#ff3b5c}.light.yellow{color:#ffc233}.light.green{color:#2ee6b0}
 #aiCanvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 .chip.ai{max-width:70%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .controls{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0}
@@ -82,6 +84,7 @@ ul{padding-left:20px}
       </div>
       <div class="row">
         <span class="cam" id="hudCam" hidden></span>
+        <span class="light" id="hudLight" hidden></span>
         <span class="chip ai" id="hudAI" hidden></span>
         <span class="chip" id="hudInfo" style="margin-left:auto"></span>
       </div>
@@ -146,18 +149,21 @@ ul{padding-left:20px}
       <label class="f">辨識 <select name="aiMode"><option value="auto">開啟（依裝置自動選模型）</option><option value="ort-yolox-s-webgpu">YOLOX-S 640 · GPU（桌機、獨顯筆電）</option><option value="ort-yolox-nano-webgpu">YOLOX-Nano 416 · GPU（內顯筆電）</option><option value="ort-yolox-nano-wasm">YOLOX-Nano 416 · CPU</option><option value="off">關閉</option></select></label>
       <p class="hint">「自動」在電腦上會用 YOLOX-S 640 GPU；內顯筆電（例如 Intel Iris Xe）若狀態列的辨識頻率常低於每秒 5 次，可改選 YOLOX-Nano。匯入的自訓模型會沿用所選的 GPU／CPU 方式。</p>
       <label class="f">畫面顯示辨識框 <input name="aiBoxes" type="checkbox"></label>
-      <p class="hint">內建模型可辨識行人、汽車、機車、公車、貨車、自行車、紅綠燈（還不分燈號）。測速照相與警車需要匯入自訓模型（repo 的 training/ 資料夾）。第一次使用會下載約 10–60MB 的模型，之後可離線。</p>
+      <p class="hint">內建模型可辨識行人、汽車、機車、公車、貨車、自行車、紅綠燈。測速照相與警車需要匯入自訓模型（repo 的 training/ 資料夾）。第一次使用會下載約 10–60MB 的模型，之後可離線。</p>
       <p class="hint" id="aiInfo"></p>
       <label class="f">自訓模型 <input id="customFile" type="file" accept=".onnx,.json" multiple></label>
       <p class="hint" id="customInfo"></p>
       <button id="btnRemoveModel" hidden>移除自訓模型</button>
+      <label class="f">紅綠燈燈號與倒數秒數 <input name="tlRecog" type="checkbox"></label>
+      <label class="f">停等紅燈轉綠燈時提醒 <input name="tlGreenAlert" type="checkbox"></label>
+      <p class="hint">實驗功能：模型框到紅綠燈後，依顏色判斷紅／黃／綠燈與綠色箭頭（左轉、直行、右轉），並讀取燈旁的倒數計時器數字。連續幾次一致才顯示；倒數數字在畫面上約 11 像素高以上才讀（720p 鏡頭大約 30–50 公尺內），讀不到就只顯示燈號。轉綠燈提醒只在車速低於 5 km/h、紅燈停等 3 秒以上時發出。</p>
       <label class="f">實拍辨識提醒（警車、資料庫沒有的測速照相） <input name="visionAlerts" type="checkbox"></label>
       <p class="hint">測速照相以 GPS 資料庫為主；畫面連續看到相機箱時，前方有資料庫測速點就標成「已目視確認」，沒有則提醒「疑似測速照相」（路邊有不少沒在執法的備用桿，所以只說疑似）。警車連續看到才提醒，90 秒內不重複。</p>
 
       <h3>蒐集訓練資料</h3>
       <label class="f">行車時蒐集 <input name="collect" type="checkbox"></label>
       <label class="f">訓練資料配額（GB） <input name="datasetQuotaGB" type="number" min="0.1" step="0.1"></label>
-      <p class="hint">開啟後，錄影時會以鏡頭原始畫質另存 JPEG 到記錄區的 dataset/：接近資料庫測速點（前方 15–250 公尺）每 0.5 秒一張、模型看到測速照相或警車時每秒一張、每 30 秒一張一般畫面；看到警車時按「標記警車」或鍵盤 P，會存下前 3 秒與之後 2 秒。滿了就停止蒐集，不會刪除。</p>
+      <p class="hint">開啟後，錄影時會以鏡頭原始畫質另存 JPEG 到記錄區的 dataset/：接近資料庫測速點（前方 15–250 公尺）每 0.5 秒一張、模型看到測速照相或警車時每秒一張、每 30 秒一張一般畫面；看到紅綠燈時每 2 秒一張（附 App 當下判斷的燈號與秒數，可用來檢查誤判）；看到警車時按「標記警車」或鍵盤 P，會存下前 3 秒與之後 2 秒。滿了就停止蒐集，不會刪除。</p>
 
       <h3>記錄區與容量</h3>
       <label class="f">記錄位置 <select name="storage"><option value="opfs">瀏覽器內部儲存</option><option value="dir">選擇資料夾（外接硬碟／記憶卡）</option></select></label>

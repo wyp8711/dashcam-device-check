@@ -5,6 +5,7 @@
 //   speedcam：前方 15–250 公尺有資料庫測速點時，每 0.5 秒一張（測速相機的正樣本候選）
 //   vision  ：模型看到測速照相或警車（分數 ≥ 0.3）時，每秒最多一張（用來找誤判與補標）
 //   manual  ：按「標記警車」或鍵盤 P：存按下前 3 秒與之後 2 秒的畫面
+//   light   ：模型看到紅綠燈（分數 ≥ 0.35）時，每 2 秒最多一張（紅綠燈燈號與倒數秒數的訓練／測試資料）
 //   random  ：每 30 秒一張一般畫面（背景／負樣本，降低誤報）
 // 存在記錄區的 dataset/ 子資料夾，檔名「段落_時間_原因.jpg」。超過配額就停止蒐集，不會刪除。
 
@@ -17,7 +18,7 @@ export class Collector {
     this.on = false; this.session = null; this.count = 0;
     this.ring = [];            // 最近 3 秒的畫面（手動標記用）
     this.pendingManual = 0;    // 手動標記後還要存到什麼時候
-    this.last = { speedcam: 0, vision: 0, random: 0, ring: 0 };
+    this.last = { speedcam: 0, vision: 0, light: 0, random: 0, ring: 0 };
     this.busy = false;
     this.quotaBytes = 2 * 1024 ** 3;
     this.full = false;
@@ -42,7 +43,7 @@ export class Collector {
   }
 
   // 定時呼叫；辨識結果出來時也會呼叫一次（讓「模型看到」的畫面和辨識結果對得上）
-  // ctx：{ gps, ahead, dets }
+  // ctx：{ gps, ahead, dets, light }
   async tick(ctx) {
     if (!this.on || this.busy || !this.video.videoWidth) return;
     const now = Date.now();
@@ -52,6 +53,7 @@ export class Collector {
     if (now < this.pendingManual && now - this.last.ring >= 500) reason = 'manual';
     else if (camD != null && camD >= 15 && camD <= 250 && now - this.last.speedcam >= 500) reason = 'speedcam';
     else if (ctx.dets?.some(d => (d.label === 'speed_camera' || d.label === 'police_car') && d.score >= 0.3) && now - this.last.vision >= 1000) reason = 'vision';
+    else if (ctx.dets?.some(d => d.label === 'traffic light' && d.score >= 0.35) && now - this.last.light >= 2000) reason = 'light';
     else if (now - this.last.random >= 30000) reason = 'random';
     const wantRing = now - this.last.ring >= 500;
     if (!reason && !wantRing) return;
@@ -95,7 +97,12 @@ export class Collector {
         lat: gps?.lat ?? null, lon: gps?.lon ?? null, kmh: gps?.speed != null ? +(gps.speed * 3.6).toFixed(1) : null,
         heading: gps?.heading != null ? Math.round(gps.heading) : null, acc: gps?.acc != null ? Math.round(gps.acc) : null,
         cam: a ? { id: a.cam.i, dist: Math.round(a.distance), limit: a.cam.limit, addr: a.cam.addr, lat: a.cam.lat, lon: a.cam.lon } : null,
-        dets: (ctx.dets || []).map(d => ({ label: d.label, score: +d.score.toFixed(3), box: d.box.map(x => +x.toFixed(4)) })),
+        dets: (ctx.dets || []).map(d => ({
+          label: d.label, score: +d.score.toFixed(3), box: d.box.map(x => +x.toFixed(4)),
+          // 紅綠燈：App 當下判斷的燈號、箭頭、倒數（規則式，未經人工確認）
+          ...(d.tl ? { tl: { color: d.tl.color, lamps: d.tl.lamps.map(l => ({ color: l.color, shape: l.shape })), countdown: d.tl.countdown?.value ?? null } } : {}),
+        })),
+        light: ctx.light ? { color: ctx.light.color, arrows: ctx.light.arrows, countdown: ctx.light.countdown } : null,
       },
     };
   }
