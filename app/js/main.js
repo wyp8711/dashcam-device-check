@@ -10,7 +10,7 @@ import { PhoneLink } from './phone-link.js';
 import { makeZip } from './zip.js';
 import { SensorLog } from './sensor-log.js';
 
-const VERSION = '2026-12-20.4';
+const VERSION = '2026-12-21.1';
 const $ = s => document.querySelector(s);
 const GB = 1024 ** 3;
 const fmtBytes = b => b >= GB ? (b / GB).toFixed(2) + ' GB' : (b / 1024 ** 2).toFixed(1) + ' MB';

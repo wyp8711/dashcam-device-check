@@ -58,6 +58,7 @@ export class Collector {
     this.busy = true;
     try {
       const f = await this.#grab(ctx, now);
+      if (!f) { this.skippedBlack = (this.skippedBlack || 0) + 1; return; }
       if (wantRing || reason === 'manual') {
         this.last.ring = now;
         this.ring.push(f);
@@ -77,8 +78,14 @@ export class Collector {
     const v = this.video, w = v.videoWidth, h = v.videoHeight;
     this.canvas ??= new OffscreenCanvas(w, h);
     if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
-    const g = this.canvas.getContext('2d');
+    const g = this.canvas.getContext('2d', { willReadFrequently: true });
     g.drawImage(v, 0, 0, w, h);
+    // 全黑畫面不存：鏡頭剛開還沒出畫面、或鏡頭暫時沒送影格（2026-12-21 夜間資料有 6 張亮度剛好為 0）。
+    // 真實夜景即使很暗也會有路燈、雜訊，最亮的點不會是 0。
+    const d = g.getImageData(0, 0, w, h).data;
+    let max = 0;
+    for (let i = 0; i < d.length; i += 4 * 97) { const y = d[i] + d[i + 1] + d[i + 2]; if (y > max) max = y; }
+    if (max < 12) return null;
     const blob = await this.canvas.convertToBlob({ type: 'image/jpeg', quality: 0.9 });
     const gps = ctx.gps, a = ctx.ahead;
     return {
