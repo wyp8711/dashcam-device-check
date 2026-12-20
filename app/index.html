@@ -114,7 +114,7 @@ ul{padding-left:20px}
 
       <h3>事故偵測</h3>
       <label class="f">加速度門檻 <select name="gThreshold"><option value="0">關閉（只用手動）</option><option value="1">1.0 g（敏感）</option><option value="1.5">1.5 g</option><option value="2">2.0 g</option><option value="3">3.0 g</option><option value="4">4.0 g（遲鈍）</option></select></label>
-      <p class="hint" id="motionHint">需要手機的加速度感測器；電腦沒有，只能手動觸發。</p>
+      <p class="hint" id="motionHint">需要加速度感測器：手機用本身的；筆電可用 Android 手機 App「行車感測器傳送」經藍牙或區域網路送過來（見「定位」），否則只能手動觸發。</p>
 
       <h3>AI 辨識</h3>
       <label class="f">辨識 <select name="aiMode"><option value="auto">開啟（依裝置自動選模型）</option><option value="ort-yolox-s-webgpu">YOLOX-S 640 · GPU（桌機、獨顯筆電）</option><option value="ort-yolox-nano-webgpu">YOLOX-Nano 416 · GPU（內顯筆電）</option><option value="ort-yolox-nano-wasm">YOLOX-Nano 416 · CPU</option><option value="off">關閉</option></select></label>
@@ -143,10 +143,17 @@ ul{padding-left:20px}
       <div id="quotaInfo" class="hint"></div>
 
       <h3>定位</h3>
-      <label class="f">定位來源 <select name="gpsSource"><option value="browser">瀏覽器（手機 GPS；筆電通常只有 Wi-Fi 定位）</option><option value="serial">USB GPS 接收器（NMEA）</option></select></label>
+      <label class="f">定位來源 <select name="gpsSource"><option value="browser">瀏覽器（手機 GPS；筆電通常只有 Wi-Fi 定位）</option><option value="serial">USB GPS 接收器或藍牙手機（序列埠 NMEA）</option><option value="phone">Android 手機 App（區域網路）</option></select></label>
       <label class="f">USB GPS 傳輸速率 <select name="gpsBaud"><option>4800</option><option>9600</option><option>38400</option><option>115200</option></select></label>
-      <button id="btnSerialGps">連接 USB GPS</button>
+      <button id="btnSerialGps">連接 USB GPS／藍牙手機</button>
       <p class="hint">筆電沒有 GPS 時，Windows 只能用 Wi-Fi／IP 推估位置，開車時不準、也沒有車速，測速點提醒會失效。可接一個 USB GPS 接收器（輸出 NMEA，例如 u-blox 系列，多數預設 9600），按「連接 USB GPS」選它的序列埠。需要電腦版 Chrome 或 Edge。</p>
+      <p class="hint"><b>用 Android 手機當 GPS 與加速度計</b>：在手機安裝「行車感測器傳送」App 並按「開始傳送」，手機要牢固固定在車上。
+        <br>・<b>藍牙</b>：先在 Windows「設定 → 藍牙與裝置 → 新增裝置」配對手機，再按上面的「連接 USB GPS／藍牙手機」，選這支手機（可能顯示成 COM 埠或手機名稱）。傳輸速率不影響藍牙。
+        <br>・<b>區域網路</b>：筆電連手機熱點（或手機連筆電熱點、USB 網路共用），把手機畫面上的位址與配對碼填在下面。按「連接手機（區域網路）」；Chrome 若詢問「存取區域網路上的裝置」請按允許。如果還是連不上，按「信任手機憑證」，在新分頁按「進階 → 繼續前往」，看到「已連到手機」後關掉分頁再連一次（手機 IP 變了要再信任一次）。</p>
+      <label class="f">手機位址（IP:埠） <input name="phoneAddr" placeholder="例如 192.168.43.1:8766" autocomplete="off"></label>
+      <label class="f">配對碼 <input name="phoneKey" inputmode="numeric" autocomplete="off"></label>
+      <button id="btnPhoneTrust" type="button">信任手機憑證（第一次）</button>
+      <button id="btnPhoneLan" type="button">連接手機（區域網路）</button>
 
       <h3>測速照相提醒</h3>
       <label class="f">提醒方式 <select name="alertMode"><option value="voice">語音</option><option value="beep">提示音</option><option value="off">關閉</option></select></label>

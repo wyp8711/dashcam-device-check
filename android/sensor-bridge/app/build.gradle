@@ -1,0 +1,42 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'tw.dashcam.sensorbridge'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'tw.dashcam.sensorbridge'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+    }
+    signingConfigs {
+        // 簽章金鑰不放進 repo：由環境變數或 keystore.properties 提供；都沒有時用 debug 金鑰
+        release {
+            def f = rootProject.file('keystore.properties')
+            if (f.exists()) {
+                def p = new Properties(); f.withInputStream { p.load(it) }
+                storeFile file(p['storeFile']); storePassword p['storePassword']
+                keyAlias p['keyAlias']; keyPassword p['keyPassword']
+            } else if (System.getenv('SB_KEYSTORE')) {
+                storeFile file(System.getenv('SB_KEYSTORE')); storePassword System.getenv('SB_STORE_PASSWORD')
+                keyAlias System.getenv('SB_KEY_ALIAS'); keyPassword System.getenv('SB_KEY_PASSWORD')
+            } else {
+                storeFile signingConfigs.debug.storeFile; storePassword signingConfigs.debug.storePassword
+                keyAlias signingConfigs.debug.keyAlias; keyPassword signingConfigs.debug.keyPassword
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+            signingConfig signingConfigs.release
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    lint { abortOnError false }
+}

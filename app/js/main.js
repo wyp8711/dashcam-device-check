@@ -6,8 +6,9 @@ import { Detector, LABELS, customModelInfo, importCustomModel, removeCustomModel
 import { VisionAlerts } from './fusion.js';
 import { Collector } from './collect.js';
 import { SerialGps } from './serial-gps.js';
+import { PhoneLink } from './phone-link.js';
 
-const VERSION = '2026-12-19.2';
+const VERSION = '2026-12-20.1';
 const $ = s => document.querySelector(s);
 const GB = 1024 ** 3;
 const fmtBytes = b => b >= GB ? (b / GB).toFixed(2) + ' GB' : (b / 1024 ** 2).toFixed(1) + ' MB';
@@ -18,6 +19,7 @@ const DEFAULTS = {
   eventPartMinutes: 1, gThreshold: 2, storage: 'opfs', dailyQuotaGB: 2, eventQuotaGB: 4,
   alertMode: 'voice', speedWarn: true, aiMode: 'auto', aiBoxes: true,
   visionAlerts: true, collect: false, datasetQuotaGB: 2, gpsSource: 'browser', gpsBaud: 9600,
+  phoneAddr: '', phoneKey: '',
 };
 const NUMERIC = ['gpsBaud', 'dailyWidth', 'dailyFps', 'segmentMinutes', 'preSeconds', 'gThreshold', 'dailyQuotaGB', 'eventQuotaGB', 'datasetQuotaGB'];
 let S = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('dashcam.settings') || '{}') };
@@ -56,7 +58,7 @@ form.addEventListener('change', async e => {
   }
   if (el.name === 'aiBoxes') clearBoxes();
   if (el.name === 'collect' || el.name === 'datasetQuotaGB') syncCollect();
-  if (el.name === 'gpsSource' || el.name === 'gpsBaud') restartGps();
+  if (['gpsSource', 'gpsBaud', 'phoneAddr', 'phoneKey'].includes(el.name)) restartGps();
   rec.settings = derived();
   refreshQuota();
 });
@@ -263,6 +265,16 @@ async function requestMotion() {
     try { await DeviceMotionEvent.requestPermission(); } catch { /* 被拒 */ }
   }
 }
+// 加速度來源：這台裝置自己的感測器（手機），或手機 App 經藍牙／區域網路送來的（筆電）
+function onG(g) {
+  hasMotion = true;
+  lastG = g; peakG = Math.max(peakG, g);
+  if (S.gThreshold > 0 && g >= S.gThreshold && rec.running) {
+    if (rec.triggerEvent('加速度異常', { g: +g.toFixed(2), location: gps && { lat: gps.lat, lon: gps.lon } })) {
+      notify(S.alertMode === 'off' ? 'beep' : S.alertMode, '偵測到撞擊，開始事故錄影', { urgent: true });
+    }
+  }
+}
 window.addEventListener('devicemotion', e => {
   let g;
   const a = e.acceleration;
@@ -272,13 +284,9 @@ window.addEventListener('devicemotion', e => {
     if (!b || b.x == null) return;
     g = Math.abs(Math.hypot(b.x, b.y, b.z) - 9.81) / 9.81;
   }
-  hasMotion = true;
-  lastG = g; peakG = Math.max(peakG, g);
-  if (S.gThreshold > 0 && g >= S.gThreshold && rec.running) {
-    if (rec.triggerEvent('加速度異常', { g: +g.toFixed(2), location: gps && { lat: gps.lat, lon: gps.lon } })) {
-      notify(S.alertMode === 'off' ? 'beep' : S.alertMode, '偵測到撞擊，開始事故錄影', { urgent: true });
-    }
-  }
+  // 有手機 App 送加速度時以手機為準（筆電本身的感測值，若有，常是螢幕轉向用的，不可靠）
+  if (serialGps.hasMotion || phoneLink.hasMotion) return;
+  onG(g);
 });
 
 // ---------- GPS 與測速點 ----------
@@ -297,13 +305,32 @@ function onFix(fix) {
   while (track.length && track[0].t < pos.t - 15 * 60e6) track.shift();
   onPosition(pos);
 }
-serialGps.addEventListener('position', e => onFix(e.detail));
-serialGps.addEventListener('error', e => showMsg('USB GPS：' + e.detail.message, true));
+const phoneLink = new PhoneLink();
+for (const src of [serialGps, phoneLink]) {
+  src.addEventListener('position', e => onFix(e.detail));
+  src.addEventListener('motion', e => onG(e.detail.g));
+}
+serialGps.addEventListener('error', e => showMsg('序列埠 GPS：' + e.detail.message, true));
+// 藍牙手機斷線（例如手機離開太遠）：每 5 秒試著接回
+serialGps.addEventListener('closed', () => {
+  showMsg('序列埠 GPS 連線中斷，嘗試重新連接…', true);
+  const retry = async () => {
+    if (!rec.running || S.gpsSource !== 'serial' || serialGps.running) return;
+    try { await serialGps.start(S.gpsBaud); showMsg('序列埠 GPS 已重新連接。'); } catch { setTimeout(retry, 5000); }
+  };
+  setTimeout(retry, 3000);
+});
+phoneLink.addEventListener('error', () => showMsg(`連不上手機（${phoneLink.addr}）。請按設定裡的「信任手機憑證」，並確認配對碼、兩邊在同一個網路、Chrome 的區域網路存取權限沒被封鎖。`, true));
+phoneLink.addEventListener('open', () => showMsg('已連上手機。'));
 async function startGps() {
   if (S.gpsSource === 'serial' && SerialGps.supported) {
     if (serialGps.running) return;
-    try { await serialGps.start(S.gpsBaud); } catch (e) { showMsg('USB GPS 無法啟動，改用瀏覽器定位：' + e.message, true); }
+    try { await serialGps.start(S.gpsBaud); } catch (e) { showMsg('序列埠 GPS 無法啟動，改用瀏覽器定位：' + e.message, true); }
     if (serialGps.running) return;
+  }
+  if (S.gpsSource === 'phone') {
+    if (phoneLink.running) return;
+    try { phoneLink.start(S.phoneAddr, S.phoneKey); return; } catch (e) { showMsg('手機連線：' + e.message + '，改用瀏覽器定位', true); }
   }
   if (gpsWatch != null || !navigator.geolocation) return;
   gpsWatch = navigator.geolocation.watchPosition(p => {
@@ -314,6 +341,7 @@ async function startGps() {
 async function restartGps() {
   if (gpsWatch != null) { navigator.geolocation.clearWatch(gpsWatch); gpsWatch = null; }
   await serialGps.stop();
+  await phoneLink.stop();
   if (rec.running) await startGps();
 }
 $('#btnSerialGps').addEventListener('click', async () => {
@@ -323,8 +351,20 @@ $('#btnSerialGps').addEventListener('click', async () => {
     S.gpsSource = 'serial'; saveSettings(); fillForm();
     await serialGps.start(S.gpsBaud);
     if (gpsWatch != null) { navigator.geolocation.clearWatch(gpsWatch); gpsWatch = null; }
-    showMsg('USB GPS 已連接，第一次定位可能要 30 秒到幾分鐘。');
+    showMsg(serialGps.isBluetooth ? '藍牙手機已連接。' : '序列埠 GPS 已連接，第一次定位可能要 30 秒到幾分鐘。');
   } catch (e) { if (e.name !== 'NotFoundError') showMsg('連接失敗：' + e.message, true); }
+});
+$('#btnPhoneTrust').addEventListener('click', () => {
+  const addr = PhoneLink.normalize(S.phoneAddr);
+  if (!addr) { showMsg('請先填手機 App 畫面上的 IP:埠號。', true); return; }
+  window.open(`https://${addr}/?k=${encodeURIComponent(S.phoneKey || '')}`, '_blank');
+});
+$('#btnPhoneLan').addEventListener('click', async () => {
+  S.gpsSource = 'phone'; saveSettings(); fillForm();
+  await serialGps.stop(); await phoneLink.stop();
+  if (gpsWatch != null) { navigator.geolocation.clearWatch(gpsWatch); gpsWatch = null; }
+  try { phoneLink.start(S.phoneAddr, S.phoneKey); showMsg('連線中…（錄影時會持續連著手機）'); }
+  catch (e) { showMsg(e.message, true); }
 });
 function onPosition(pos) {
   if (!cams.cams.length) return;
@@ -463,7 +503,7 @@ setInterval(() => {
   if (detector.running || detector.error) parts.push(`辨識 <b>${detector.summary()}</b>`);
   if (collector.on) parts.push(`蒐集訓練資料 <b>${collector.count} 張${collector.full ? '（已滿）' : ''}</b>`);
   parts.push(`記錄區 <b>${store.backend === 'dir' ? '資料夾' : '內部'}</b>`);
-  parts.push(`GPS <b>${gps ? `±${Math.round(gps.acc)}m` : '未定位'}</b>${serialGps.running ? `（USB：${serialGps.status}）` : ''}`);
+  parts.push(`GPS <b>${gps ? `±${Math.round(gps.acc)}m` : '未定位'}</b>${serialGps.running ? `（${serialGps.isBluetooth ? '藍牙手機' : 'USB'}：${serialGps.status}）` : ''}${phoneLink.running ? `（手機：${phoneLink.status}）` : ''}`);
   if (hasMotion) { parts.push(`加速度 <b>${lastG.toFixed(2)} g</b>（峰值 ${peakG.toFixed(2)}）`); }
   parts.push(`螢幕常亮 <b>${wakeLock && !wakeLock.released ? '是' : '否'}</b>`);
   $('#status').innerHTML = parts.join(' · ');
