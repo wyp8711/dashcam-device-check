@@ -54,6 +54,12 @@ td{padding:6px 4px;border-top:1px solid var(--line);vertical-align:middle}
 td.act{white-space:nowrap;text-align:right}
 td.act button{min-height:34px;padding:2px 10px;margin-left:4px}
 .tabs{display:flex;gap:8px;margin-bottom:8px}
+.filters{display:flex;gap:8px;margin:6px 0}
+.bulk{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;margin:6px 0}
+.bulk button{min-height:38px}
+.bulk label.all{display:flex;gap:6px;align-items:center;font-size:14px}
+.bulk .hint{margin:0}
+td.chk{width:30px}
 .tabs button{min-height:38px}
 .tabs button.sel{border-color:var(--blue);color:var(--blue)}
 .bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden;margin:4px 0 10px}
@@ -95,8 +101,25 @@ ul{padding-left:20px}
     <div class="body">
       <div class="tabs"><button data-kind="event" class="sel">事故影像</button><button data-kind="daily">日常影像</button><button data-kind="dataset">訓練資料</button></div>
       <div id="fileUsage" class="hint"></div>
-      <button id="btnExportDataset" hidden>全部匯出到資料夾</button>
+      <div class="filters">
+        <select id="fltDate" aria-label="日期"></select>
+        <select id="fltType" aria-label="類型"><option value="">全部類型</option><option value=".mp4">影片</option><option value=".jpg">圖片</option><option value=".json">資訊檔</option></select>
+      </div>
+      <div class="bulk">
+        <label class="all"><input type="checkbox" id="chkAll"> 全選</label>
+        <span id="selInfo" class="hint"></span>
+      </div>
+      <div class="bulk" id="bulkActions">
+        <button id="btnCopyDir">複製到資料夾</button>
+        <button id="btnZip">打包成 ZIP 下載</button>
+        <button id="btnDlEach">逐一下載</button>
+        <button id="btnShareSel" hidden>分享</button>
+        <button id="btnDelSel">刪除</button>
+        <button id="btnCancelBulk" hidden>取消</button>
+      </div>
+      <p class="hint" id="bulkHint"></p>
       <table id="fileTable"></table>
+      <p class="hint" id="fileMore"></p>
     </div>
   </details>
 
@@ -172,7 +195,7 @@ ul{padding-left:20px}
         <li>網頁版只能在<b>前景、螢幕亮著</b>時錄影。切到其他 App 或鎖定螢幕會停止錄影並存檔，回到畫面後自動繼續。</li>
         <li>第一次開啟需要網路；之後可完全離線使用。測速點資料有網路時自動更新，離線時沿用上次的資料。</li>
         <li>目前不錄聲音。內建 AI 辨識只認得行人、車輛與紅綠燈；測速照相與警車要匯入自訓模型；燈號與秒數之後加入。辨識結果不會寫進影片。</li>
-        <li>iPhone 的網頁不能選擇資料夾，影片存在瀏覽器內部儲存；請定期在「影片」裡下載或分享出來。</li>
+        <li>iPhone 的網頁不能選擇資料夾，影片存在瀏覽器內部儲存；請定期在「影片」裡勾選檔案，用「分享」或「打包成 ZIP」一次存出來。</li>
         <li>測速點資料來源：內政部警政署「測速執法設置點」（政府資料開放平臺 dataset 7320）。提醒僅供參考，請依現場標誌行駛。</li>
       </ul>
       <p class="hint" id="version"></p>
