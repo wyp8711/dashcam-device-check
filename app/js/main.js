@@ -7,8 +7,9 @@ import { VisionAlerts } from './fusion.js';
 import { Collector } from './collect.js';
 import { SerialGps } from './serial-gps.js';
 import { PhoneLink } from './phone-link.js';
+import { makeZip } from './zip.js';
 
-const VERSION = '2026-12-20.1';
+const VERSION = '2026-12-20.2';
 const $ = s => document.querySelector(s);
 const GB = 1024 ** 3;
 const fmtBytes = b => b >= GB ? (b / GB).toFixed(2) + ' GB' : (b / 1024 ** 2).toFixed(1) + ' MB';
@@ -105,63 +106,223 @@ async function refreshQuota() {
 }
 
 // ---------- 影片清單 ----------
+// 可勾選多個檔案（全選、依日期與類型篩選、Shift 連選）後一次複製到資料夾、打包 ZIP、逐一下載、分享或刪除。
 let fileKind = 'event';
+const selected = new Set();   // 目前分頁勾選的檔名
+let lastClicked = null;       // Shift 連選的起點
+let bulkAbort = null;         // 進行中的批次作業
+const MAX_ROWS = 500;
+const dateOf = name => { const m = name.match(/(\d{4})(\d{2})(\d{2})/); return m ? `${m[1]}-${m[2]}-${m[3]}` : ''; };
+const extOf = name => (name.match(/\.[^.]+$/)?.[0] ?? '').toLowerCase();
+const mimeOf = name => name.endsWith('.json') ? 'application/json' : name.endsWith('.jpg') ? 'image/jpeg' : 'video/mp4';
+
 document.querySelectorAll('.tabs button').forEach(b => b.addEventListener('click', () => {
+  if (bulkAbort) return;
   fileKind = b.dataset.kind;
+  selected.clear(); lastClicked = null;
+  $('#fltDate').value = ''; $('#fltType').value = '';
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('sel', x === b));
   renderFiles();
 }));
+$('#fltDate').addEventListener('change', renderFiles);
+$('#fltType').addEventListener('change', renderFiles);
+
+function filteredFiles() {
+  const d = $('#fltDate').value, t = $('#fltType').value;
+  return store.list(fileKind).filter(f => (!d || dateOf(f.name) === d) && (!t || extOf(f.name) === t));
+}
+function selectedFiles() {
+  return store.list(fileKind).filter(f => selected.has(f.name));
+}
+
 function renderFiles() {
-  const list = store.list(fileKind);
+  const all = store.list(fileKind);
   const quota = fileKind === 'daily' ? S.dailyQuotaGB : fileKind === 'dataset' ? S.datasetQuotaGB : S.eventQuotaGB;
-  $('#btnExportDataset').hidden = fileKind !== 'dataset';
   const used = store.used(fileKind);
-  $('#fileUsage').innerHTML = `${list.length} 個檔案，${fmtBytes(used)} / ${quota} GB<div class="bar"><i style="width:${Math.min(100, used / (quota * GB) * 100)}%"></i></div>`;
+  $('#fileUsage').innerHTML = `${all.length} 個檔案，${fmtBytes(used)} / ${quota} GB<div class="bar"><i style="width:${Math.min(100, used / (quota * GB) * 100)}%"></i></div>`;
+
+  // 已被刪除（例如循環錄影）的檔案從勾選中移除
+  const names = new Set(all.map(f => f.name));
+  for (const n of [...selected]) if (!names.has(n)) selected.delete(n);
+
+  // 日期選單（保留目前選擇）
+  const dSel = $('#fltDate'), dVal = dSel.value;
+  const counts = new Map();
+  for (const f of all) { const d = dateOf(f.name) || '其他'; counts.set(d, (counts.get(d) || 0) + 1); }
+  dSel.innerHTML = '';
+  dSel.add(new Option('全部日期', ''));
+  for (const [d, n] of counts) if (d !== '其他') dSel.add(new Option(`${d}（${n}）`, d));
+  dSel.value = counts.has(dVal) ? dVal : '';
+
+  const list = filteredFiles();
   const tb = $('#fileTable');
   tb.innerHTML = '';
-  for (const f of list.slice(0, 300)) {
+  list.slice(0, MAX_ROWS).forEach((f, i) => {
     const tr = tb.insertRow();
+    const c = tr.insertCell(); c.className = 'chk';
+    const cb = Object.assign(document.createElement('input'), { type: 'checkbox', checked: selected.has(f.name) });
+    cb.setAttribute('aria-label', '勾選 ' + f.name);
+    cb.addEventListener('click', e => {
+      if (e.shiftKey && lastClicked != null) {
+        const [a, b] = [Math.min(lastClicked, i), Math.max(lastClicked, i)];
+        for (const g of list.slice(a, b + 1)) cb.checked ? selected.add(g.name) : selected.delete(g.name);
+        lastClicked = i; renderFiles(); return;
+      }
+      cb.checked ? selected.add(f.name) : selected.delete(f.name);
+      lastClicked = i; updateSelInfo();
+    });
+    c.append(cb);
     tr.insertCell().textContent = f.name;
     tr.insertCell().textContent = fmtBytes(f.size);
     const a = tr.insertCell(); a.className = 'act';
     const mk = (t, fn) => { const b = document.createElement('button'); b.textContent = t; b.onclick = fn; a.append(b); };
-    mk('下載', () => download(f.name));
-    if (navigator.canShare) mk('分享', () => share(f.name));
+    mk('下載', () => downloadOne(f.name));
     mk('刪除', async () => {
       if (!confirm(`刪除 ${f.name}？`)) return;
-      await store.remove(fileKind, f.name); renderFiles(); refreshQuota();
+      await store.remove(fileKind, f.name); selected.delete(f.name); renderFiles(); refreshQuota();
     });
-  }
+  });
+  $('#fileMore').textContent = list.length > MAX_ROWS ? `只列出最新的 ${MAX_ROWS} 個；「全選」會選取篩選後的全部 ${list.length} 個。` : '';
+  updateSelInfo();
 }
-async function download(name) {
+
+function updateSelInfo() {
+  const list = filteredFiles();
+  const sel = selectedFiles();
+  const inView = list.filter(f => selected.has(f.name)).length;
+  const all = $('#chkAll');
+  all.checked = list.length > 0 && inView === list.length;
+  all.indeterminate = inView > 0 && inView < list.length;
+  $('#selInfo').textContent = sel.length ? `已選 ${sel.length} 個，共 ${fmtBytes(sel.reduce((s, f) => s + f.size, 0))}` : '尚未勾選';
+  const busy = !!bulkAbort;
+  for (const id of ['#btnCopyDir', '#btnZip', '#btnDlEach', '#btnShareSel', '#btnDelSel']) $(id).disabled = busy || !sel.length;
+  $('#btnCopyDir').hidden = !window.showDirectoryPicker;
+  $('#btnShareSel').hidden = !navigator.canShare;
+  $('#btnCancelBulk').hidden = !busy;
+  if (!busy) $('#bulkHint').textContent = bulkHintText();
+}
+function bulkHintText() {
+  const t = [];
+  if (window.showDirectoryPicker) t.push('「複製到資料夾」最快，也不佔記憶體；同名同大小的檔案會跳過，可中斷後再接著複製。');
+  t.push('「打包成 ZIP」會先讀過一次檔案計算校驗碼，再下載成一個不壓縮的 ZIP（影片本來就壓縮過）。');
+  if (navigator.canShare) t.push('iPhone 建議用「分享」→「儲存到檔案」一次存多個，或用 ZIP。');
+  if (store.backend === 'dir') t.push(`目前記錄區是${store.label}，檔案本來就在它的 ${fileKind}/ 子資料夾，也可以直接用檔案總管複製。`);
+  return t.join(' ');
+}
+$('#chkAll').addEventListener('change', e => {
+  for (const f of filteredFiles()) e.target.checked ? selected.add(f.name) : selected.delete(f.name);
+  renderFiles();
+});
+
+async function downloadOne(name) {
   const file = await store.file(fileKind, name);
-  const url = URL.createObjectURL(file);
+  saveBlob(file, name);
+}
+function saveBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
   const a = Object.assign(document.createElement('a'), { href: url, download: name });
   document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60e3);
+  setTimeout(() => URL.revokeObjectURL(url), 120e3);
 }
-async function share(name) {
-  const f = await store.file(fileKind, name);
-  const file = new File([f], name, { type: name.endsWith('.json') ? 'application/json' : name.endsWith('.jpg') ? 'image/jpeg' : 'video/mp4' });
-  if (navigator.canShare({ files: [file] })) await navigator.share({ files: [file] }).catch(() => {});
-  else showMsg('這個檔案不能用分享功能傳送，請改用下載。');
-}
-$('#secFiles').addEventListener('toggle', renderFiles);
-// 訓練資料一次匯出到使用者選的資料夾（記錄區是瀏覽器內部儲存時才需要；選資料夾模式下檔案本來就在 dataset/ 子資料夾）
-$('#btnExportDataset').addEventListener('click', async () => {
-  if (!window.showDirectoryPicker) { showMsg('這個瀏覽器不能選資料夾，請改用電腦版 Chrome／Edge。', true); return; }
+
+// 批次作業共用：鎖住按鈕、顯示進度、可取消
+async function runBulk(label, fn) {
+  if (bulkAbort) return;
+  bulkAbort = new AbortController();
+  updateSelInfo();
+  const progress = t => { $('#bulkHint').textContent = `${label}：${t}`; };
   try {
-    const dir = await window.showDirectoryPicker({ id: 'dashcam-dataset', mode: 'readwrite' });
-    const list = store.list('dataset');
-    let n = 0;
-    for (const f of list) {
-      const w = await (await dir.getFileHandle(f.name, { create: true })).createWritable();
-      await w.write(await store.file('dataset', f.name)); await w.close();
-      if (++n % 50 === 0) showMsg(`匯出中 ${n}/${list.length}…`);
+    const msg = await fn(progress, bulkAbort.signal);
+    if (msg) showMsg(msg);
+  } catch (e) {
+    if (e.name === 'AbortError') showMsg(label + '已取消。');
+    else showMsg(label + '失敗：' + e.message, true);
+  } finally {
+    bulkAbort = null;
+    renderFiles(); refreshQuota();
+  }
+}
+$('#btnCancelBulk').addEventListener('click', () => bulkAbort?.abort());
+const checkAbort = signal => { if (signal.aborted) throw new DOMException('已取消', 'AbortError'); };
+const pct = (a, b) => b ? Math.floor(a / b * 100) + '%' : '';
+
+$('#btnCopyDir').addEventListener('click', async () => {
+  const files = selectedFiles();
+  let dir;
+  try { dir = await window.showDirectoryPicker({ id: 'dashcam-export', mode: 'readwrite' }); }
+  catch (e) { if (e.name !== 'AbortError') showMsg('無法開啟資料夾：' + e.message, true); return; }
+  runBulk('複製', async (progress, signal) => {
+    const total = files.reduce((s, f) => s + f.size, 0);
+    let done = 0, copied = 0, skipped = 0, missing = 0;
+    for (const [i, f] of files.entries()) {
+      checkAbort(signal);
+      progress(`${i + 1}/${files.length}　${pct(done, total)}　${f.name}`);
+      let src;
+      try { src = await store.file(fileKind, f.name); } catch { missing++; done += f.size; continue; } // 例如已被循環錄影刪掉
+      const fh = await dir.getFileHandle(f.name, { create: true });
+      const existing = await fh.getFile();
+      if (existing.size === src.size && src.size > 0) { skipped++; done += f.size; continue; }
+      const w = await fh.createWritable();
+      const counter = new TransformStream({ transform(chunk, c) { done += chunk.byteLength; progress(`${i + 1}/${files.length}　${pct(done, total)}　${f.name}`); c.enqueue(chunk); } });
+      try { await src.stream().pipeThrough(counter).pipeTo(w, { signal }); }
+      catch (e) { await w.abort?.().catch(() => {}); await dir.removeEntry(f.name).catch(() => {}); throw e; }
+      copied++;
     }
-    showMsg(`已匯出 ${n} 個檔案到「${dir.name}」。確認後可在這裡刪除以釋放空間。`);
-  } catch (e) { if (e.name !== 'AbortError') showMsg('匯出失敗：' + e.message, true); }
+    return `已複製 ${copied} 個檔案到「${dir.name}」${skipped ? `，${skipped} 個已存在而跳過` : ''}${missing ? `，${missing} 個已不存在` : ''}。確認後可在這裡勾選刪除以釋放空間。`;
+  });
 });
+
+$('#btnZip').addEventListener('click', () => {
+  const files = selectedFiles();
+  runBulk('打包 ZIP', async (progress, signal) => {
+    const items = [];
+    for (const f of files) { try { items.push({ name: f.name, blob: await store.file(fileKind, f.name) }); } catch { /* 已被刪除 */ } }
+    if (!items.length) return '勾選的檔案已不存在。';
+    const zip = await makeZip(items, { signal, onProgress: (d, t) => progress(`計算校驗碼 ${pct(d, t)}`) });
+    const dates = [...new Set(files.map(f => dateOf(f.name).replaceAll('-', '')).filter(Boolean))].sort();
+    const range = dates.length ? (dates.length > 1 ? `${dates[0]}-${dates.at(-1)}` : dates[0]) : 'files';
+    saveBlob(zip, `dashcam_${fileKind}_${range}_${items.length}files.zip`);
+    return `ZIP 已開始下載（${fmtBytes(zip.size)}）。下載完成前請不要刪除這些檔案。`;
+  });
+});
+
+$('#btnDlEach').addEventListener('click', () => {
+  const files = selectedFiles();
+  runBulk('逐一下載', async (progress, signal) => {
+    for (const [i, f] of files.entries()) {
+      checkAbort(signal);
+      progress(`${i + 1}/${files.length}　${f.name}`);
+      saveBlob(await store.file(fileKind, f.name), f.name);
+      await new Promise(r => setTimeout(r, 700)); // 太快連續觸發，瀏覽器會丟掉部分下載
+    }
+    return `已送出 ${files.length} 個下載。若瀏覽器詢問「下載多個檔案」，請選允許；有漏掉的可再勾選重下。`;
+  });
+});
+
+$('#btnShareSel').addEventListener('click', async () => {
+  const files = selectedFiles();
+  try {
+    const list = [];
+    for (const f of files) list.push(new File([await store.file(fileKind, f.name)], f.name, { type: mimeOf(f.name) }));
+    if (!navigator.canShare({ files: list })) { showMsg('這些檔案不能一起分享（可能太多或格式不支援），請改用 ZIP 或少選幾個。', true); return; }
+    await navigator.share({ files: list });
+  } catch (e) { if (e.name !== 'AbortError') showMsg('分享失敗：' + e.message, true); }
+});
+
+$('#btnDelSel').addEventListener('click', () => {
+  const files = selectedFiles();
+  if (!confirm(`刪除勾選的 ${files.length} 個檔案（${fmtBytes(files.reduce((s, f) => s + f.size, 0))}）？刪除後無法復原。`)) return;
+  runBulk('刪除', async (progress, signal) => {
+    let n = 0;
+    for (const f of files) {
+      checkAbort(signal);
+      try { await store.remove(fileKind, f.name); selected.delete(f.name); n++; } catch { /* 檔案可能正在寫入 */ }
+      if (n % 20 === 0) progress(`${n}/${files.length}`);
+    }
+    return `已刪除 ${n} 個檔案。`;
+  });
+});
+$('#secFiles').addEventListener('toggle', renderFiles);
 
 // ---------- 錄影 ----------
 const video = $('#video');
