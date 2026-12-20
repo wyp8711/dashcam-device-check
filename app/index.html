@@ -132,7 +132,10 @@ ul{padding-left:20px}
       <p class="hint">鏡頭會一直以事故畫質擷取，日常影像由它縮小而來。網頁版實測：iPhone 15 Pro 為 1080p30 或 720p60，Seeker 最高 30fps，Logi C270 為 720p。</p>
       <label class="f">日常錄影解析度 <select name="dailyWidth"><option value="320">320（寬）</option><option value="480">480</option><option value="640">640</option><option value="1280">1280（720p）</option></select></label>
       <label class="f">日常錄影幀率 <select name="dailyFps"><option>5</option><option>10</option><option>15</option><option>24</option><option>30</option></select></label>
-      <label class="f">日常片段長度 <select name="segmentMinutes"><option value="1">1 分鐘</option><option value="3">3 分鐘</option><option value="5">5 分鐘</option></select></label>
+      <label class="f">日常片段長度 <select name="segmentMinutes"><option value="1">1 分鐘</option><option value="3">3 分鐘</option><option value="5">5 分鐘</option><option value="10">10 分鐘</option><option value="15">15 分鐘</option><option value="20">20 分鐘</option><option value="30">30 分鐘</option></select></label>
+      <label class="f">同時記錄 GPS 與加速度 <input name="logSensors" type="checkbox"></label>
+      <p class="hint" id="segHint">每段日常影片旁會多一個同名的 <code>_sensors.json</code>：GPS（每次定位一筆，含車速、方位、精度）與加速度（每 0.1 秒一筆峰值 g 與三軸），沒有的感測器就不記；循環錄影刪影片時一起刪。片段越長，App 當掉或關閉分頁時遺失的時間越多（正常停止、切到背景都會存好）。</p>
+      <p class="hint" id="streamHint"></p>
       <label class="f">事發前保留秒數 <select name="preSeconds"><option>5</option><option>10</option><option>15</option><option>20</option></select></label>
 
       <h3>事故偵測</h3>

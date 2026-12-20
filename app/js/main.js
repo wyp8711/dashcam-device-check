@@ -8,8 +8,9 @@ import { Collector } from './collect.js';
 import { SerialGps } from './serial-gps.js';
 import { PhoneLink } from './phone-link.js';
 import { makeZip } from './zip.js';
+import { SensorLog } from './sensor-log.js';
 
-const VERSION = '2026-12-20.2';
+const VERSION = '2026-12-20.3';
 const $ = s => document.querySelector(s);
 const GB = 1024 ** 3;
 const fmtBytes = b => b >= GB ? (b / GB).toFixed(2) + ' GB' : (b / 1024 ** 2).toFixed(1) + ' MB';
@@ -20,7 +21,7 @@ const DEFAULTS = {
   eventPartMinutes: 1, gThreshold: 2, storage: 'opfs', dailyQuotaGB: 2, eventQuotaGB: 4,
   alertMode: 'voice', speedWarn: true, aiMode: 'auto', aiBoxes: true,
   visionAlerts: true, collect: false, datasetQuotaGB: 2, gpsSource: 'browser', gpsBaud: 9600,
-  phoneAddr: '', phoneKey: '',
+  phoneAddr: '', phoneKey: '', logSensors: true,
 };
 const NUMERIC = ['gpsBaud', 'dailyWidth', 'dailyFps', 'segmentMinutes', 'preSeconds', 'gThreshold', 'dailyQuotaGB', 'eventQuotaGB', 'datasetQuotaGB'];
 let S = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('dashcam.settings') || '{}') };
@@ -88,6 +89,7 @@ async function openStore(fromClick = false) {
     await store.open('opfs');
   }
   $('#storageHint').textContent = `目前記錄區：${store.label}` + (canPickFolder ? '。只能選一個資料夾，日常與事故影像會分別放在其中的 daily／event 子資料夾。' : '。這個瀏覽器不能選資料夾（例如 iPhone）。');
+  $('#streamHint').textContent = store.canStream ? '' : '⚠ 這個瀏覽器不能邊錄邊寫檔，整段日常影片會先放在記憶體：320 寬 15fps 的 30 分鐘約 65MB，解析度或幀率調高時建議片段改短（例如 1280 寬 30 分鐘約 450MB，手機可能因記憶體不足而重新載入）。';
   refreshQuota(); renderFiles();
 }
 $('#btnPickFolder').addEventListener('click', async () => {
@@ -329,6 +331,8 @@ const video = $('#video');
 const rec = new Recorder(video, store);
 let gps = null;          // 最新定位 {lat, lon, speed(m/s), heading, acc}
 const track = [];        // 最近 15 分鐘的 GPS 軌跡（事故資訊用）
+const sensorLog = new SensorLog();
+rec.sensorLog = sensorLog;
 rec.gpsTrack = sinceUs => track.filter(p => p.t >= sinceUs - 2e6).map(p => ({ time: new Date(performance.timeOrigin + p.t / 1000).toISOString(), lat: p.lat, lon: p.lon, kmh: p.speed != null ? +(p.speed * 3.6).toFixed(1) : null, heading: p.heading, acc: p.acc }));
 const pad = n => String(n).padStart(2, '0');
 function clockText(d = new Date()) {
@@ -427,8 +431,9 @@ async function requestMotion() {
   }
 }
 // 加速度來源：這台裝置自己的感測器（手機），或手機 App 經藍牙／區域網路送來的（筆電）
-function onG(g) {
+function onG(g, axes = {}) {
   hasMotion = true;
+  sensorLog.addAccel(g, axes);
   lastG = g; peakG = Math.max(peakG, g);
   if (S.gThreshold > 0 && g >= S.gThreshold && rec.running) {
     if (rec.triggerEvent('加速度異常', { g: +g.toFixed(2), location: gps && { lat: gps.lat, lon: gps.lon } })) {
@@ -437,17 +442,18 @@ function onG(g) {
   }
 }
 window.addEventListener('devicemotion', e => {
-  let g;
+  let g, axes;
   const a = e.acceleration;
-  if (a && a.x != null) g = Math.hypot(a.x, a.y, a.z) / 9.81;
+  if (a && a.x != null) { g = Math.hypot(a.x, a.y, a.z) / 9.81; axes = { ax: a.x, ay: a.y, az: a.z }; }
   else {
     const b = e.accelerationIncludingGravity;
     if (!b || b.x == null) return;
     g = Math.abs(Math.hypot(b.x, b.y, b.z) - 9.81) / 9.81;
+    axes = {}; // 含重力的各軸值不能直接當撞擊方向，只記合成 g
   }
   // 有手機 App 送加速度時以手機為準（筆電本身的感測值，若有，常是螢幕轉向用的，不可靠）
   if (serialGps.hasMotion || phoneLink.hasMotion) return;
-  onG(g);
+  onG(g, { ...axes, src: 'device' });
 });
 
 // ---------- GPS 與測速點 ----------
@@ -455,21 +461,22 @@ const cams = new SpeedCams();
 const headingT = new HeadingTracker();
 let gpsWatch = null, ahead = null, lastSpeedWarn = 0;
 const serialGps = new SerialGps();
-function onFix(fix) {
-  const pos = { ...fix, t: Math.round(performance.now() * 1000) };
+function onFix(fix, src) {
+  const pos = { ...fix, src, t: Math.round(performance.now() * 1000) };
   // 有些裝置不回報速度：用前一點推算
   const prev = track.at(-1);
   if ((pos.speed == null || Number.isNaN(pos.speed)) && prev && pos.t > prev.t) pos.speed = distance(prev, pos) / ((pos.t - prev.t) / 1e6);
   pos.heading = headingT.update(pos);
   gps = pos;
   track.push(pos);
+  sensorLog.addGps(pos);
   while (track.length && track[0].t < pos.t - 15 * 60e6) track.shift();
   onPosition(pos);
 }
 const phoneLink = new PhoneLink();
-for (const src of [serialGps, phoneLink]) {
-  src.addEventListener('position', e => onFix(e.detail));
-  src.addEventListener('motion', e => onG(e.detail.g));
+for (const [src, name] of [[serialGps, 'serial'], [phoneLink, 'phone']]) {
+  src.addEventListener('position', e => onFix(e.detail, src === serialGps && serialGps.isBluetooth ? 'phone-bt' : name));
+  src.addEventListener('motion', e => { const d = e.detail; onG(d.g, { ax: d.ax, ay: d.ay, az: d.az, src: 'phone' }); });
 }
 serialGps.addEventListener('error', e => showMsg('序列埠 GPS：' + e.detail.message, true));
 // 藍牙手機斷線（例如手機離開太遠）：每 5 秒試著接回
@@ -496,7 +503,7 @@ async function startGps() {
   if (gpsWatch != null || !navigator.geolocation) return;
   gpsWatch = navigator.geolocation.watchPosition(p => {
     const c = p.coords;
-    onFix({ lat: c.latitude, lon: c.longitude, speed: c.speed, heading: c.heading, acc: c.accuracy });
+    onFix({ lat: c.latitude, lon: c.longitude, speed: c.speed, heading: c.heading, acc: c.accuracy }, 'browser');
   }, err => showMsg('定位失敗：' + err.message, true), { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
 }
 async function restartGps() {
