@@ -1,5 +1,5 @@
 // 離線快取：App 本體用 cache-first（版本號變更時整批更新），測速點資料用 network-first（失敗就用快取）。
-const VERSION = '2026-12-20.3';
+const VERSION = '2026-12-20.4';
 const AI_CACHE = 'dashcam-ai-v1'; // 辨識模型與執行檔（第一次使用時快取，與 App 版本無關）
 const APP_CACHE = `dashcam-app-${VERSION}`;
 const DATA_CACHE = 'dashcam-data';

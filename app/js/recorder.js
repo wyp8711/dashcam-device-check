@@ -262,7 +262,8 @@ export class Recorder extends EventTarget {
       ctx.drawImage(this.video, 0, 0, canvas.width, canvas.height);
       const text = this.getOverlay();
       if (text) {
-        const fs = Math.max(9, Math.round(canvas.height / 16));
+        // 字高為畫面高度的 1/32（320×180 約 5.6px），各解析度等比例；5px 以下讀不出來，所以設下限
+        const fs = Math.max(5, canvas.height / 32);
         ctx.font = `${fs}px system-ui, sans-serif`;
         ctx.fillStyle = 'rgba(0,0,0,.55)';
         ctx.fillRect(0, canvas.height - fs * 1.5, ctx.measureText(text).width + fs, fs * 1.5);
