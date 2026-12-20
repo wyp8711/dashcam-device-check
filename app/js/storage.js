@@ -68,14 +68,41 @@ export class Store {
       this.backend = 'dir';
     }
     for (const k of KINDS) this.dirs[k] = await this.root.getDirectoryHandle(k, { create: true });
+    this.canStream = await this.#probeStream();
     await this.rescan();
+  }
+
+  // 能不能邊錄邊寫（createWritable 加指定位置寫入）。舊版 Safari 的 OPFS 沒有 createWritable。
+  async #probeStream() {
+    const name = '.probe';
+    try {
+      const fh = await this.dirs.daily.getFileHandle(name, { create: true });
+      if (typeof fh.createWritable !== 'function') return false;
+      const w = await fh.createWritable();
+      await w.write({ type: 'write', position: 0, data: new Uint8Array(4) });
+      await w.write({ type: 'write', position: 0, data: new Uint8Array([1]) });
+      await w.close();
+      return (await fh.getFile()).size === 4;
+    } catch { return false; } finally {
+      await this.dirs.daily.removeEntry(name).catch(() => {});
+    }
+  }
+
+  // 串流寫檔用：回傳可指定位置寫入的 writable。寫完 close() 後呼叫 refresh() 更新容量統計。
+  async openWritable(kind, name) {
+    const fh = await this.dirs[kind].getFileHandle(name, { create: true });
+    return fh.createWritable();
+  }
+  async refresh(kind, name) {
+    const f = await (await this.dirs[kind].getFileHandle(name)).getFile();
+    this.index[kind].set(name, f.size);
   }
 
   async rescan() {
     for (const k of KINDS) {
       const m = new Map();
       for await (const [name, h] of this.dirs[k].entries()) {
-        if (h.kind !== 'file') continue;
+        if (h.kind !== 'file' || name.startsWith('.')) continue;
         try { m.set(name, (await h.getFile()).size); } catch { /* 檔案正在寫入 */ }
       }
       this.index[k] = m;
@@ -139,13 +166,21 @@ export class Store {
     });
   }
 
-  // 日常影像超過配額時，從最舊的開始刪（循環錄影）。回傳刪掉的檔數。
+  // 日常影像超過配額時，從最舊的開始刪（循環錄影）。影片和它的 _sensors.json 一起刪。回傳刪掉的影片數。
   async enforceDaily(quotaBytes) {
     let n = 0;
-    const files = this.list('daily').reverse(); // 舊 → 新
-    while (this.used('daily') > quotaBytes && files.length > 1) {
-      const f = files.shift();
+    const videos = this.list('daily').filter(f => !f.name.endsWith('_sensors.json')).reverse(); // 舊 → 新
+    while (this.used('daily') > quotaBytes && videos.length > 1) {
+      const f = videos.shift();
       try { await this.remove('daily', f.name); n++; } catch { /* 忽略 */ }
+      const side = f.name.replace(/\.[^.]+$/, '_sensors.json');
+      if (this.index.daily.has(side)) await this.remove('daily', side).catch(() => {});
+    }
+    // 沒有影片的感測紀錄（例如影片被手動刪掉）也清掉
+    for (const name of [...this.index.daily.keys()]) {
+      if (name.endsWith('_sensors.json') && !this.index.daily.has(name.replace(/_sensors\.json$/, '.mp4')) && this.used('daily') > quotaBytes) {
+        await this.remove('daily', name).catch(() => {});
+      }
     }
     return n;
   }

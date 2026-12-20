@@ -1,8 +1,10 @@
 // 錄影核心：鏡頭以事故畫質持續擷取，同時編碼兩路——
-//   日常路：縮小（預設寬 320、15fps），切成固定長度片段存到 daily/。
+//   日常路：縮小（預設寬 320、15fps），切成固定長度片段（1–30 分鐘）存到 daily/；
+//          瀏覽器支援 createWritable 時邊錄邊寫進檔案，不把整段放在記憶體。
+//          每段另存同名的 _sensors.json（這段時間的 GPS 與加速度，有才記）。
 //   高畫質路：事故畫質，平常只放在記憶體的環形緩衝（保留事發前 N 秒），
 //            觸發事故時把緩衝接上即時畫面，分段存到 event/，直到手動停止或配額用完。
-import { Muxer, ArrayBufferTarget } from './vendor/mp4-muxer.mjs';
+import { Muxer, ArrayBufferTarget, StreamTarget } from './vendor/mp4-muxer.mjs';
 
 const KEY_US = 1_000_000; // 每秒一個關鍵影格，切段與前置緩衝都以關鍵影格為界
 
@@ -27,7 +29,7 @@ function codecCandidates(w, h, fps) {
 
 const even = n => Math.max(2, Math.round(n / 2) * 2);
 export const wallTime = tsUs => new Date(performance.timeOrigin + tsUs / 1000);
-function stamp(d) {
+export function stamp(d) {
   const p = n => String(n).padStart(2, '0');
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
@@ -82,23 +84,41 @@ class EncStream {
 }
 
 // 把編碼後的片段接成一個個 MP4。每到 maxUs 之後的第一個關鍵影格就換新檔。
+// openFile(startTs) 有給時改用串流寫檔：回傳 { name, writable: Promise<FileSystemWritableFileStream> }，
+// 影片資料每累積約 4MB 就寫進檔案，記憶體只放索引表；沒給就整段放記憶體，結束時一次交給 onFile。
 class Segmenter {
-  constructor(stream, maxUs, onFile) {
-    Object.assign(this, { stream, maxUs, onFile });
+  constructor(stream, maxUs, onFile, openFile = null) {
+    Object.assign(this, { stream, maxUs, onFile, openFile });
     this.mux = null; this.bytes = 0; this.start = 0; this.last = 0; this.count = 0;
   }
   add(chunk) {
     if (this.mux && chunk.type === 'key' && chunk.timestamp - this.start >= this.maxUs) this.finish();
     if (!this.mux) {
       if (chunk.type !== 'key' || !this.stream.decoderConfig) return;
-      this.target = new ArrayBufferTarget();
+      this.start = chunk.timestamp; this.bytes = 0; this.first = true;
+      let target, fastStart = 'in-memory';
+      this.file = null;
+      if (this.openFile) {
+        const file = this.file = this.openFile(chunk.timestamp);
+        // 寫入依序串成一條 Promise 鏈；任何一步失敗就記下錯誤，之後的寫入略過
+        file.chain = file.writable;
+        target = new StreamTarget({
+          chunked: true, chunkSize: 4 * 1024 * 1024,
+          onData: (data, position) => {
+            file.chain = file.chain.then(async w => { if (!file.error) await w.write({ type: 'write', position, data }); return w; })
+              .catch(e => { file.error ??= e; return file.writable; });
+          },
+        });
+        fastStart = false;
+      } else {
+        target = this.target = new ArrayBufferTarget();
+      }
       this.mux = new Muxer({
-        target: this.target,
+        target,
         video: { codec: this.stream.muxCodec, width: this.stream.width, height: this.stream.height, frameRate: Math.round(this.stream.fps) },
-        fastStart: 'in-memory',
+        fastStart,
         firstTimestampBehavior: 'offset',
       });
-      this.start = chunk.timestamp; this.bytes = 0; this.first = true;
     }
     const meta = this.first ? { decoderConfig: this.stream.decoderConfig } : undefined;
     if (chunk.duration != null) this.mux.addVideoChunk(chunk, meta);
@@ -116,11 +136,19 @@ class Segmenter {
   finish() {
     if (!this.mux) return;
     const mux = this.mux; this.mux = null;
+    const info = { start: this.start, end: this.last, index: ++this.count };
     try {
       mux.finalize();
-      this.count++;
-      this.onFile({ buffer: this.target.buffer, start: this.start, end: this.last, index: this.count });
-    } catch (e) { console.error('finalize', e); }
+    } catch (e) { console.error('finalize', e); this.count--; return; }
+    if (this.file) {
+      const file = this.file; this.file = null;
+      this.onFile({ ...info, name: file.name, done: file.chain.then(async w => {
+        if (file.error) { await w.abort?.().catch(() => {}); throw file.error; }
+        await w.close();
+      }) });
+    } else {
+      this.onFile({ ...info, buffer: this.target.buffer });
+    }
   }
 }
 
@@ -189,7 +217,15 @@ export class Recorder extends EventTarget {
     this.canvas.width = this.daily.width; this.canvas.height = this.daily.height;
     this.ctx = this.canvas.getContext('2d');
 
-    this.dailySeg = new Segmenter(this.daily, settings.segmentMinutes * 60e6, f => this.#saveDaily(f));
+    // 串流寫檔：長片段（最長 30 分鐘）不必整段放記憶體。舊版 Safari 沒有 createWritable，退回記憶體。
+    const openFile = this.store.canStream ? startTs => {
+      const name = `${stamp(wallTime(startTs))}.mp4`;
+      // 先依預估大小騰出空間，避免邊錄邊寫時超出日常配額一整段
+      const est = this.daily.bitrate / 8 * settings.segmentMinutes * 60 * 1.1;
+      return { name, writable: this.store.enforceDaily(this.settings.dailyQuotaBytes - est).then(() => this.store.openWritable('daily', name)) };
+    } : null;
+    this.streaming = !!openFile;
+    this.dailySeg = new Segmenter(this.daily, settings.segmentMinutes * 60e6, f => this.#saveDaily(f), openFile);
     this.daily.onChunk = c => this.dailySeg.add(c);
     this.hi.onChunk = c => this.#onHiChunk(c);
     this.ring = [];
@@ -294,6 +330,7 @@ export class Recorder extends EventTarget {
       id: ev.id, startedAt: wallTime(ev.startTs).toISOString(), endedAt: ev.endedAt, stopReason: why,
       triggers: ev.triggers, files: ev.files, camera: this.cam, codec: this.hi.cfg.codec,
       gps: this.gpsTrack?.(ev.startTs) ?? [],
+      sensors: this.sensorLog?.slice(ev.startTs, Math.round(performance.now() * 1000)) ?? null,
     };
     this.store.write('event', `${ev.id}_info.json`, new Blob([JSON.stringify(info, null, 1)], { type: 'application/json' }))
       .catch(e => this.emit('error', { message: '事故資訊寫入失敗：' + e.message }));
@@ -301,15 +338,32 @@ export class Recorder extends EventTarget {
   }
 
   #saveDaily(f) {
-    const name = `${stamp(wallTime(f.start))}.mp4`;
-    this.store.write('daily', name, new Blob([f.buffer], { type: 'video/mp4' }))
+    const name = f.name ?? `${stamp(wallTime(f.start))}.mp4`;
+    const size = f.buffer?.byteLength ?? 0;
+    const written = f.done
+      ? f.done.then(() => this.store.refresh('daily', name))
+      : this.store.write('daily', name, new Blob([f.buffer], { type: 'video/mp4' }));
+    // 同一段時間的 GPS 與加速度（有才存）
+    const sensors = this.settings.logSensors ? this.sensorLog?.slice(f.start, f.end) : null;
+    written
       .then(async () => {
+        if (sensors) {
+          const meta = { video: name, ...sensors };
+          await this.store.write('daily', name.replace(/\.mp4$/, '_sensors.json'), new Blob([JSON.stringify(meta)], { type: 'application/json' }))
+            .catch(e => this.emit('error', { message: '感測紀錄寫入失敗：' + e.message }));
+        }
         const removed = await this.store.enforceDaily(this.settings.dailyQuotaBytes);
         this.emit('saved', { kind: 'daily', name, removed });
       })
       .catch(async e => {
+        if (f.done) {
+          await this.store.remove('daily', name).catch(() => {});
+          if (e.name === 'QuotaExceededError') await this.store.enforceDaily(this.store.used('daily') / 2);
+          this.emit('error', { message: '日常影像寫入失敗（這一段遺失）：' + e.message });
+          return;
+        }
         // 裝置空間不足：刪最舊的日常影像再試一次
-        if (e.name === 'QuotaExceededError' && (await this.store.enforceDaily(this.store.used('daily') - f.buffer.byteLength * 2)) > 0) {
+        if (e.name === 'QuotaExceededError' && (await this.store.enforceDaily(this.store.used('daily') - size * 2)) > 0) {
           return this.#saveDaily(f);
         }
         this.emit('error', { message: '日常影像寫入失敗：' + e.message });
