@@ -66,7 +66,70 @@ export function convert(csvText) {
     cams.push([+lat.toFixed(6), +lon.toFixed(6), limit, parseHeading(dir), addr, /區間/.test(dir) ? 1 : 0]);
   }
   cams.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  return { cams, skipped };
+  const fixed = fixFreewayHeadings(cams);
+  return { cams, skipped, fixed };
+}
+
+// 國道的「北向／南向／東向／西向」是路線方向（北上、南下），不是羅盤方位：
+// 例如國道一號汐止段、新竹段、國道三號北部多段的北上車道實際朝東北東，跟「正北」差 60～90 度，
+// App 用正北比對行進方向就會把它當成對向車道，整段不提醒。
+// 這裡用同一條國道相鄰測速點的公里數推算該路段實際的行車方位：
+// 國道的里程從北往南、從西往東增加（國一、國三、國五從北端起算；國二、四、六、八、十、三甲從西端起算），
+// 所以「南向／東向」= 里程增加的方向，「北向／西向」= 里程減少的方向。
+// 推不出來（附近沒有其他測速點、里程對不上距離）就改成不分方向，寧可多提醒也不漏報。
+const R = 6371000;
+const rad = d => d * Math.PI / 180;
+function dist(a, b) {
+  const dLat = rad(b[0] - a[0]), dLon = rad(b[1] - a[1]);
+  const s = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a[0])) * Math.cos(rad(b[0])) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(s));
+}
+function bearing(a, b) {
+  const y = Math.sin(rad(b[1] - a[1])) * Math.cos(rad(b[0]));
+  const x = Math.cos(rad(a[0])) * Math.sin(rad(b[0])) - Math.sin(rad(a[0])) * Math.cos(rad(b[0])) * Math.cos(rad(b[1] - a[1]));
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+}
+const angleDiff = (a, b) => { const d = Math.abs(a - b) % 360; return d > 180 ? 360 - d : d; };
+
+export function fixFreewayHeadings(cams) {
+  const routes = new Map();
+  for (const c of cams) {
+    const m = String(c[4]).match(/^(國道[^國]+?)國道.*?([\d.]+)\s*公里/);
+    if (!m) continue;
+    c._route = m[1]; c._km = Number(m[2]);
+    if (!routes.has(m[1])) routes.set(m[1], []);
+    routes.get(m[1]).push(c);
+  }
+  let fixed = 0;
+  // 地址括號裡明寫「（往東）」之類，卻跟方向欄差 60 度以上（例如台64線地址寫往東、方向欄是南向）→ 資料互相矛盾，改成不分方向
+  for (const c of cams) {
+    const m = String(c[4]).match(/[（(]往(東|西|南|北)[）)]/);
+    if (m && c[3] != null && angleDiff(DIRS[m[1]], c[3]) > 60) { c[3] = null; fixed++; }
+  }
+  for (const list of routes.values()) {
+    for (const c of list) {
+      if (![0, 90, 180, 270].includes(c[3])) continue;
+      // 最近的相鄰里程（排除同一處的對向相機），且直線距離要跟里程差大致相符，避免里程寫錯
+      let best = null;
+      for (const o of list) {
+        const dk = Math.abs(o._km - c._km);
+        if (dk < 0.3 || dk > 8) continue;
+        const d = dist(c, o);
+        if (d < dk * 1000 * 0.6 || d > dk * 1000 * 1.25) continue;
+        if (!best || dk < best.dk) best = { o, dk };
+      }
+      let h = null;
+      if (best) {
+        const inc = best.o._km > c._km ? bearing(c, best.o) : bearing(best.o, c); // 里程增加的方位
+        h = Math.round(c[3] === 180 || c[3] === 90 ? inc : (inc + 180) % 360);
+        if (angleDiff(h, c[3]) > 100) h = null; // 跟標示的方向差太多，資料可疑
+      }
+      if (h !== c[3]) fixed++;
+      c[3] = h;
+    }
+  }
+  for (const c of cams) { delete c._route; delete c._km; }
+  return fixed;
 }
 
 async function main() {
@@ -77,7 +140,7 @@ async function main() {
     if (!r.ok) throw new Error(`下載失敗 HTTP ${r.status}`);
     text = await r.text();
   }
-  const { cams, skipped } = convert(text);
+  const { cams, skipped, fixed } = convert(text);
   if (cams.length < 100) throw new Error(`只解析到 ${cams.length} 筆，疑似資料異常，不覆寫舊檔`);
   let old = null;
   try { old = JSON.parse(await readFile(out, 'utf8')); } catch { /* 第一次 */ }
@@ -88,7 +151,7 @@ async function main() {
   const json = { updated: new Date().toISOString(), source: SOURCE_PAGE, count: cams.length, fields: ['lat', 'lon', 'limit', 'heading', 'address', 'section'], cams };
   await writeFile(out, JSON.stringify(json) + '\n');
   const unknownDir = cams.filter(c => c[3] === null).length;
-  console.log(`寫入 ${out}：${cams.length} 筆（略過 ${skipped} 列；不分方向 ${unknownDir} 筆）`);
+  console.log(`寫入 ${out}：${cams.length} 筆（略過 ${skipped} 列；不分方向 ${unknownDir} 筆；國道方向依里程修正 ${fixed} 筆）`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) main().catch(e => { console.error(e.message); process.exit(1); });
