@@ -5,12 +5,13 @@ import { unlockAudio, notify, voiceInfo } from './alerts.js';
 import { Detector, LABELS, customModelInfo, importCustomModel, removeCustomModel } from './detect.js';
 import { VisionAlerts } from './fusion.js';
 import { Collector } from './collect.js';
+import { analyzeVideo, TrafficLightTracker, describe as describeLight } from './traffic-light.js';
 import { SerialGps } from './serial-gps.js';
 import { PhoneLink } from './phone-link.js';
 import { makeZip } from './zip.js';
 import { SensorLog } from './sensor-log.js';
 
-const VERSION = '2026-12-20.4';
+const VERSION = '2026-12-21.1';
 const $ = s => document.querySelector(s);
 const GB = 1024 ** 3;
 const fmtBytes = b => b >= GB ? (b / GB).toFixed(2) + ' GB' : (b / 1024 ** 2).toFixed(1) + ' MB';
@@ -21,7 +22,7 @@ const DEFAULTS = {
   eventPartMinutes: 1, gThreshold: 2, storage: 'opfs', dailyQuotaGB: 2, eventQuotaGB: 4,
   alertMode: 'voice', speedWarn: true, aiMode: 'auto', aiBoxes: true,
   visionAlerts: true, collect: false, datasetQuotaGB: 2, gpsSource: 'browser', gpsBaud: 9600,
-  phoneAddr: '', phoneKey: '', logSensors: true,
+  phoneAddr: '', phoneKey: '', logSensors: true, tlRecog: true, tlGreenAlert: false,
 };
 const NUMERIC = ['gpsBaud', 'dailyWidth', 'dailyFps', 'segmentMinutes', 'preSeconds', 'gThreshold', 'dailyQuotaGB', 'eventQuotaGB', 'datasetQuotaGB'];
 let S = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('dashcam.settings') || '{}') };
@@ -58,7 +59,7 @@ form.addEventListener('change', async e => {
     detector.stop(); clearBoxes();
     if (S.aiMode !== 'off') startDetector();
   }
-  if (el.name === 'aiBoxes') clearBoxes();
+  if (el.name === 'aiBoxes' || el.name === 'tlRecog') clearBoxes();
   if (el.name === 'collect' || el.name === 'datasetQuotaGB') syncCollect();
   if (['gpsSource', 'gpsBaud', 'phoneAddr', 'phoneKey'].includes(el.name)) restartGps();
   rec.settings = derived();
@@ -569,11 +570,14 @@ const detector = new Detector();
 const vision = new VisionAlerts();
 const collector = new Collector(store, video);
 const freshDets = () => detector.last && Date.now() - detector.last.t < 600 ? detector.last.dets : [];
+// 紅綠燈燈號與倒數秒數（traffic-light.js）：每次辨識結果出來時，分析框到的紅綠燈
+const lights = new TrafficLightTracker();
+let light = null; // 目前穩定的燈號 { color, arrows, countdown, since }
 
 // 行車中蒐集訓練資料
 function syncCollect() {
   const want = S.collect && rec.running;
-  if (want && !collector.on) collector.start(S.datasetQuotaGB * GB, () => ({ gps, ahead, dets: freshDets() }));
+  if (want && !collector.on) collector.start(S.datasetQuotaGB * GB, () => ({ gps, ahead, dets: freshDets(), light }));
   if (!want && collector.on) collector.stop();
   collector.quotaBytes = S.datasetQuotaGB * GB;
   $('#btnMark').hidden = !want;
@@ -615,13 +619,14 @@ async function startDetector() {
     showMsg('AI 辨識無法啟動，錄影不受影響：' + e.message, true);
   }
 }
-function clearBoxes() { aiG.clearRect(0, 0, aiCanvas.width, aiCanvas.height); $('#hudAI').hidden = true; }
+function clearBoxes() { aiG.clearRect(0, 0, aiCanvas.width, aiCanvas.height); $('#hudAI').hidden = true; $('#hudLight').hidden = true; lights.reset(); light = null; }
 detector.addEventListener('result', e => {
   const { dets } = e.detail;
   if (S.visionAlerts && (detector.hasClass('speed_camera') || detector.hasClass('police_car'))) {
     for (const a of vision.update(dets, { ahead, alerted: i => cams.alerted.has(i), gps })) { notify(S.alertMode, a.text); showMsg(a.text); }
   }
-  collector.tick({ gps, ahead, dets });
+  if (S.tlRecog) updateLight(dets);
+  collector.tick({ gps, ahead, dets, light });
   const count = {};
   for (const d of dets) count[LABELS[d.label]] = (count[LABELS[d.label]] || 0) + 1;
   const hud = $('#hudAI');
@@ -640,12 +645,35 @@ detector.addEventListener('result', e => {
   for (const d of dets) {
     const x = ox + d.box[0] * vw * k, y = oy + d.box[1] * vh * k, w = d.box[2] * vw * k, h = d.box[3] * vh * k;
     aiG.strokeStyle = d.label === 'person' ? '#ffb020' : d.label === 'traffic light' ? '#3ecf8e' : d.label === 'speed_camera' ? '#ff4d6d' : d.label === 'police_car' ? '#c77dff' : '#4da3ff';
+    if (d.tl?.color) aiG.strokeStyle = TL_STROKE[d.tl.color];
     aiG.strokeRect(x, y, w, h);
-    const t = `${LABELS[d.label]} ${Math.round(d.score * 100)}%`;
+    const t = `${LABELS[d.label]}${d.tl?.color ? ' ' + describeLight({ color: d.tl.color, arrows: d.tl.lamps.filter(l => l.color === 'green' && l.shape !== 'circle').map(l => l.shape), countdown: d.tl.countdown?.value }) : ''} ${Math.round(d.score * 100)}%`;
     aiG.fillStyle = 'rgba(0,0,0,.6)'; aiG.fillRect(x, y, aiG.measureText(t).width + 6 * dpr, 17 * dpr);
     aiG.fillStyle = '#fff'; aiG.fillText(t, x + 3 * dpr, y + 2 * dpr);
   }
 });
+const TL_STROKE = { red: '#ff3b5c', yellow: '#ffc233', green: '#2ee6b0' };
+function updateLight(dets) {
+  // 最多分析 3 個紅綠燈框（分數高的優先）；分析結果掛在框上，畫框時顯示
+  const tls = dets.filter(d => d.label === 'traffic light').sort((a, b) => b.score - a.score).slice(0, 3);
+  const res = [];
+  for (const d of tls) {
+    try { const r = analyzeVideo(video, d); if (r) { d.tl = r; res.push(r); } } catch (e) { console.warn('紅綠燈分析失敗', e); }
+  }
+  const prev = light;
+  light = lights.update(res);
+  const el = $('#hudLight');
+  el.hidden = !light;
+  if (light) {
+    el.className = 'light ' + light.color;
+    el.textContent = describeLight(light);
+  }
+  // 停車等紅燈超過 3 秒後轉綠燈 → 提醒（設定可關；沒有 GPS 時只看燈號）
+  const ch = light?.changed;
+  if (S.tlGreenAlert && ch && ch.from === 'red' && ch.to === 'green' && ch.held >= 3000 && (gps?.speed ?? 0) * 3.6 < 5 && prev) {
+    notify(S.alertMode, '綠燈了');
+  }
+}
 detector.addEventListener('state', () => { if (detector.error) $('#aiInfo').textContent = '辨識錯誤：' + detector.error.message; });
 
 // ---------- 畫面更新 ----------
